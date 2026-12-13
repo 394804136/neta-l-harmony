@@ -5,6 +5,7 @@
 - **手机端**（`entry/`，HarmonyOS NEXT）：蓝牙无感解锁、远程车控、车况实时、360 环视
 - **手表端**（`wear/`，HarmonyOS 手表）：贴近即解锁、状态卡片、桌面服务卡片
 - **车机端**（`android/`，Android 8.0+）：装在车机或备用安卓手机上，蓝牙钥匙 + 车况 + 远程车控
+- **车况守护**（`carpd/`，root 守护 dex）：车机上直读 VHAL 的 55 项真值，供三端取数
 
 > 仅用于车主自用与学习，与原厂无任何关系，不提供任何服务端。运行时需要你自己搭一套后端（接口约定见下），仓库里所有服务器地址、密钥、车端标识都是占位符。
 
@@ -30,6 +31,7 @@ entry/                    手机端（ArkTS，API 26）
 wear/                     手表端（同 bundleName，deviceTypes=wearable）
 android/                  车机端（Java，无 Gradle：aapt2 + javac + d8 直接出包）
   src/com/netal/key/      蓝牙会话、钥匙派生、自动解锁、云端命令、守护服务
+carpd/                    车机侧车况守护（400 行 Java → 15 KB dex，app_process 以 root 跑）
 AppScope/                 应用级配置（版本号、图标）
 ```
 
@@ -56,7 +58,7 @@ AppScope/                 应用级配置（版本号、图标）
 App 只依赖 HTTP，最小的几个：
 
 ```
-GET  /car/status     车况快照（JSON，字段见 core/CarTruth.ets）
+GET  /car/status     车况快照（JSON，字段见 core/CarTruth.ets；数据源是 carpd 的 :26002/props）
 GET  /lock           锁态（{"locked":1|2,"lockText":"已闭锁"}）
 POST /car/cmd        远程车控下发
 GET  /findcar/*      360 取图
@@ -89,7 +91,7 @@ ANDROID_SDK=$HOME/android/sdk ./build.sh    # 需要 build-tools 33 与 JDK 8+
 - 华为后台策略：熄屏/回收后进程无法自行复活，长时任务是「尽量活」，实测全天留存约 60%~70%
 - 长时任务申请过于频繁会被系统判滥用（返回 9800005 并冻结一段时间），代码里做了事件合并、重挂退避与冷静期，但仍可能被判定
 - 手表熄屏后 WiFi 休眠，调试用 hdc 会掉线
-- 车况数据依赖车机侧 root 守护直读 VHAL，不在本仓库内
+- 车况真值依赖 `carpd/` 在车机上以 root 运行；它怎么开机自启取决于你的车，仓库只给守护脚本本身
 - 车机端走官方云 API，凭证需自行申请，仓库内不含真实凭证
 - 首次签钥匙必须联网；签完之后纯蓝牙通道不受云端影响
 
