@@ -136,7 +136,7 @@ function money(v: number): string {
   return '¥' + (Math.round(v * 100) / 100).toFixed(2);
 }
 
-/** 地点太长只留最后两段（"成都市金牛区西华街道芙蓉楼(金牛宾馆店)金牛宾馆" → "芙蓉楼…金牛宾馆"） */
+/** 地点太长只留最后两段（"××省××市××区××街道××楼(××店)××酒店" → "××楼…××酒店"） */
 function shortPlace(s: string): string {
   if (s === null || s === undefined || s.length === 0) {
     return '未记录';

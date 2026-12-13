@@ -253,7 +253,7 @@ struct Index {
   @State curTab: number = 0;
   // ── 车辆档案 / 车机系统（2026-10-30 01:1x，官方 4 个接口实测可用）──
   @State carCfgName: string = '';        // 增程310闪充PRO版
-  @State plateNo: string = '';           // 川AFZ7765
+  @State plateNo: string = '';           // 车牌（运行时从接口取）
   @State mileageKm: number = 0;
   @State useDays: number = 0;
   @State saleDate: string = '';
@@ -2811,7 +2811,7 @@ struct Index {
     const label = this.cloudAddr.length > 0 ? this.cloudAddr : '车辆位置';
     // ★ 云端/采集坐标是 GPS 原始 WGS-84，高德只认 GCJ-02 —— 必须转一次。
     // 【2026-10-29 20:0x】上一版试过"原样传"，用户确认那样反而偏：高德把原样值读成
-    // 金牛宾馆西北 359 米的「易园-酣咏楼」，而转过的值正好落在金牛宾馆大礼堂（车的实际位置）。
+    // 某地点西北 359 米的另一处，而转过的值正好落在车辆实际位置上。
     const gcj: LatLon = wgs84ToGcj02(lat, lon);
     const shift = distanceMeters(lat, lon, gcj.lat, gcj.lon);
     this.log('[map] 车辆位置 WGS84 ' + lat.toFixed(6) + ',' + lon.toFixed(6)
@@ -10042,7 +10042,7 @@ struct Index {
       // 【2026-10-26 19:3x 关键防线】先核对：这把钥匙是不是**为本机公钥**签发的。
       // 依据：KEY_DATA 里带 mobilePubkey（签发时那台设备的公钥），车端用白名单条目的公钥
       // 验我们的握手签名 → 钥匙不是为本机签的，就必然 status_code=13 拒绝。
-      // 现场：主号名下那把 8daf8241 ver61 是在小米5s 上签的（官方 App 日志 keyDataVer 37/38），
+      // 现场：账号名下那把钥匙（ver61）是在另一台安卓机上签的（官方 App 日志 keyDataVer 37/38），
       // 拿来本机用直接被车端拒，还覆盖掉了能用的 db1c1bb6 ver80。
       const myPub = Store.str('devicePubDer', '');
       let keyForMe = true;
@@ -16002,7 +16002,7 @@ struct Index {
     this.amapKeyBusy = true;
     this.amapKeyMsg = '正在用这个 Key 解析当前位置…';
     try {
-      // 用哪个坐标验证都行：车位置 → 手机位置 → 成都天府广场兜底
+      // 用哪个坐标验证都行：车位置 → 手机位置 → 市中心默认坐标兜底
       const lat: number = this.cloudLat > 0 ? this.cloudLat
         : (this.phoneLocLat > 0 ? this.phoneLocLat : 30.6598);
       const lon: number = this.cloudLon > 0 ? this.cloudLon

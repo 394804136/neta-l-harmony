@@ -13,7 +13,7 @@
  *   它只存在于本表），因此界面渲染这些行时必须容忍取不到值。
  * - 文件自称 sourceSha256 = efbcd773…a706c（= 本文件 CAR_DICT_SHA256），
  *   但实际文件 sha256 = 61551bf5…c3f1f，且是单行重新序列化的派生副本。
- *   官方原件已于 2026-10-24 在公司机找到：`哪吒汽车.apk`（com.hezhong.nezha，232MB，
+ *   官方原件已于 2026-10-24 在一台备用机上找到：`哪吒汽车.apk`（com.hezhong.nezha，232MB，
  *   sha256 959e9c21…）的 assets/sdkConfig.json = 41458 B，可直接对照。
  * 判断：字段**名称/位宽/枚举**大概率跨车型通用（vehicleStatus.meta 声明
  * version 1.0 / length 408 / headerLength 0 / littleEndian 0），但**取值口径
