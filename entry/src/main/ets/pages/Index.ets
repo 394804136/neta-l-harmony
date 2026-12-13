@@ -896,11 +896,11 @@ struct Index {
   private snapFileWrites: number = 0;
   private lastCardSig: string = '';
   /** 【卡片】轻量签名（内存字段）+ 最近一次写文件的内容，用来跳过多余的推送/写盘 */
-  private lastQuickSig: string = '';
   private lastSnapJson: string = '';
   /** 卡片「渲染内容」的轻量签名（不含 IPC）；和上次推的比，一变就立即推 */
   private lastCardCheap: string = '';
   private lastCardPushAt: number = 0;
+  private lastCardAttemptAt: number = 0;
   // 【2026-10-25 21:2x】界面用：握手诊断摘要 + 车况刷新失败的常驻提示
   @State ackText: string = '';
   @State vehErr: string = '';
@@ -1634,9 +1634,11 @@ struct Index {
         this.pushToForms(true).catch((e: Error) => this.log('[form] 前台定时推送失败: ' + e.message));
       }
       const cs = this.cardCheapSig();
-      if (cs !== this.lastCardCheap && Date.now() - this.lastCardPushAt > 1500) {
+      if (cs !== this.lastCardCheap && Date.now() - this.lastCardPushAt > 1500
+          && Date.now() - this.lastCardAttemptAt > 4000) {
+        // 这里不写 lastCardCheap：推送成功才写（在 pushToForms 里），
+        // 失败的那一轮下一轮继续重试；4 秒的 attempt 间隔防打成死循环。
         this.log('[form] 卡片内容变动 → 立即推送');
-        this.lastCardCheap = cs;
         this.pushToForms(true).catch((e: Error) => this.log('[form] ' + e.message));
       }
       // 【离线汇总】跨天就把昨天的离线统计打成一条
@@ -3110,16 +3112,59 @@ struct Index {
    * 信号抖动会把 updateForm 配额吃光，锁态翻转反而被限流延迟十几秒。
    * 「云端/离线」用新鲜度布尔代替具体时间：时间每分钟都变，会把门控打穿。
    */
+  private cardView(): CardPayload {
+    // 锁态以 App 自己手里的真值为准（lockKnown 时），卡片只是它的投影——
+    // 这样 App 上写着「已解锁」时卡片不可能还显示「已闭锁」。
+    const lockBool = this.lockKnown ? this.lockOpen : (Store.str('cardLockOpen', '0') === '1');
+    const lockTxt = lockBool ? '已解锁' : '已闭锁';
+    const linked = this.unlockState === 'armed';
+    const cloudFresh = this.vehAtMs > 0 && (Date.now() - this.vehAtMs) < 10 * 60 * 1000;
+    const carFresh = this.ct !== null && this.ct.ok && this.ct.at > 0
+      && (Date.now() - this.ct.at) < 60000;
+    const lastAt = this.dataAtMs > 0 ? this.hhmm(this.dataAtMs) : '';
+    let status = '未签发钥匙';
+    let ok = '0';
+    if (linked) {
+      status = lockTxt + ' · 蓝牙';
+      ok = '1';
+    } else if (cloudFresh) {
+      status = lockTxt + ' · 云端';
+      ok = '2';
+    } else if (carFresh) {
+      status = lockTxt + ' · 车机';
+      ok = '2';
+    } else if (lastAt.length > 0) {
+      status = lockTxt + ' · 数据停在 ' + lastAt;
+      ok = '0';
+    } else if (this.keyIssued) {
+      status = '钥匙就绪 · 未连接';
+      ok = '2';
+    }
+    return {
+      title: this.carTitle.length > 0 ? this.carTitle : '哪吒车钥匙',
+      status: status,
+      ok: ok,
+      lockOn: lockBool ? '1' : '0',
+      trunkOn: Store.str('cardTrunkOpen', '0'),
+      soc: this.socPct >= 0 ? String(this.socPct) : '',
+      range: this.rangeTotal.length > 0 ? this.rangeTotal : this.rangeEv,
+      link: linked ? 'on' : 'off',
+      fuel: this.fuelPct >= 0 ? String(this.fuelPct) : '',
+      evRange: this.rangeEv,
+      oilRange: this.rangeOil,
+      chg: this.chargingOn ? this.cardChgText() : ''
+    };
+  }
+
+  /**
+   * 卡片内容签名＝cardView 的序列化。
+   * 以前这里另写一份字段清单，和 cardView / cardSig 三份对不齐：
+   * 状态行从「· 云端」变「· 车机」、标题、总续航变化都不在任何一份里，
+   * 这类变化只能等 5~10 分钟兜底 —— 用户看到的就是「App 变了卡片没变」。
+   * 现在推送、快照、「有没有变」共用同一份字段，不会再漏。
+   */
   private cardCheapSig(): string {
-    const fresh = (this.vehAtMs > 0 && (Date.now() - this.vehAtMs) < 10 * 60 * 1000) ? 'f' : 's';
-    return (this.unlockState === 'armed' ? '1' : '0') + '|' + fresh
-      + '|' + Store.str('cardLockOpen', '0') + Store.str('cardTrunkOpen', '0')
-      + '|' + this.socPct + '|' + this.fuelPct
-      + '|' + this.rangeEv + '|' + this.rangeOil
-      + '|' + (this.rangeTotal.length > 0 ? this.rangeTotal : '')
-      + '|' + (this.chargingOn ? this.cardChgText() : '')
-      + '|' + (this.token.length > 0 ? '1' : '0') + (this.keyIssued ? '1' : '0')
-      + '|' + (this.carTitle.length > 0 ? this.carTitle : '');
+    return JSON.stringify(this.cardView());
   }
 
   /**
@@ -3606,18 +3651,14 @@ struct Index {
   }
 
   private async pushToForms(force: boolean = false): Promise<void> {
-    // 【2026-11-15 14:5x】轻量早退：先用内存里的字段算一个快速签名，
-    // 没变且 5 分钟内推过 → 直接返回，不做 Store.refresh、不查系统卡片清单（IPC）、
-    // 不写快照文件、也不写日志。实测改之前 13 分钟里算了 37 次卡片内容、写了 37 次文件，只推了 27 次。
-    const q = (this.unlockState === 'armed' ? '1' : '0') + '|' + this.socPct + '|' + this.fuelPct
-      + '|' + this.rangeEv + '|' + this.rangeOil + '|' + Store.str('cardLockOpen', '0')
-      + '|' + Store.str('cardTrunkOpen', '0') + '|' + (this.chargingOn ? '1' : '0')
-      + '|' + (this.token.length > 0 ? '1' : '0') + '|' + (this.keyIssued ? '1' : '0');
-    // force=true：界面内容刚变过（由 2 秒巡检发现），跳过 5 分钟早退，立即推
-    if (!force && q === this.lastQuickSig && Date.now() - this.lastCardPushAt < 5 * 60 * 1000) {
+    // 轻量早退：卡片内容（cardView 的序列化）没变且 10 分钟内推过 → 直接返回，
+    // 不做 Store.refresh、不查系统卡片清单（IPC）、不写快照文件、也不写日志。
+    // 内容变了就必须走下去；force=true（2 秒巡检 / 关键翻转 / 回前台）跳过这层。
+    const preSig = this.cardCheapSig();
+    if (!force && preSig === this.lastCardSig && Date.now() - this.lastCardPushAt < 10 * 60 * 1000) {
       return;
     }
-    this.lastQuickSig = q;
+    this.lastCardAttemptAt = Date.now();
     // 【2026-10-28 18:5x】卡片清单改成「以系统为准」。
     // 旧实现只认 Store 里自维护的 formIds：某张卡片一旦没被记进这份清单（或者被下面
     // 「剔除失效卡片」逻辑删掉），它就永远收不到推送 —— 桌面上那张 2*4 大卡片长期停在
@@ -3665,64 +3706,26 @@ struct Index {
           Store.setStr('dim:' + fids[i], fdims[i]);
         }
       }
-      // 卡片状态分三态（原来只有"绿/灰"两态，且完全不看链路）：
-      //   ok='1' 已连接（绿）· ok='2' 钥匙就绪未连（橙）· ok='0' 未签发/关掉（灰）
-      let status = '未签发钥匙';
-      let ok = '0';
-      const linked = this.unlockState === 'armed';
-      // ★ 数据来源优先级：有蓝牙走蓝牙 → 没蓝牙走云端 → 云端也连不上就保持蓝牙断开时
-      //   那份信息不动（显示"离线 · 最后 HH:MM"），等蓝牙或云端任一恢复再更新。
-      //   ok: 1=绿(蓝牙在线) 2=橙(仅云端) 0=灰(离线)
-      const cloudFresh = this.vehAtMs > 0 && (Date.now() - this.vehAtMs) < 10 * 60 * 1000;
-      const lastAt = this.dataAtMs > 0 ? this.hhmm(this.dataAtMs) : '';
-      // 【2026-11-15 14:5x】卡片那一行原来写的是"云端 · 14:35"，那是"数据几点拉到的"，
-      // 用户看卡片想知道的是"车锁着没有"。改成锁态打头，来源只作为后缀：
-      //   已闭锁 · 蓝牙 -91 / 已闭锁 · 云端 / 已闭锁 · 离线 14:35
-      // 顺带解决一个问题：原来 status 里带 vehAt（每分钟都在变）→ 卡片内容签名每分钟都不同
-      // → 即使车况没变也每分钟推一次。改成锁态口径后，只有真变化才推。
-      const lockTxt = Store.str('cardLockOpen', '0') === '1' ? '已解锁' : '已闭锁';
-      if (linked) {
-        // 【2026-11-15 15:3x】不再把 dBm 写进卡片文案：
-        // 信号每 4~8 秒抖一次 → 每抖一次就占掉一次 updateForm 配额，
-        // 真正要紧的「锁态翻转」反而被系统限流压到十几秒后才生效。
-        // 卡片只需要「连着没有」这个事实（圆点+文案已表达），dBm 留在 App 里看。
-        status = lockTxt + ' · 蓝牙';
-        ok = '1';
-      } else if (cloudFresh) {
-        status = lockTxt + ' · 云端';
-        ok = '2';
-      } else if (this.ct !== null && this.ct.ok && this.ct.at > 0
-                 && (Date.now() - this.ct.at) < 60000) {
-        // 【2026-11-17 00:2x】车机在线（carpd 2 秒刷新）却没蓝牙、云端又旧时，
-        // 以前会写「离线」，其实车机正连着 —— 改成「· 车机」，别让人以为车失联了。
-        // 【b6119】必须看真值自己的读数时间：车机下电后失败不回写 ct，只看 ok
-        // 会把几小时前的旧值一直标成「车机」（12-11 00:44 实测）。
-        status = lockTxt + ' · 车机';
-        ok = '2';
-      } else if (lastAt.length > 0) {
-        // 「离线」这个词容易被读成「车离线」，这里说的是「数据停在几点」。
-        status = lockTxt + ' · 数据停在 ' + lastAt;
-        ok = '0';
-      } else if (this.keyIssued) {
-        status = '钥匙就绪 · 未连接';
-        ok = '2';
-      }
+      // 卡片内容统一由 cardView 生成（与 2 秒巡检用的是同一份字段）
+      const view = this.cardView();
+      const status = view.status;
+      const ok = view.ok;
       const upd = this.hhmm(Date.now());
       // 快照留给卡片扩展：App 不在前台时，onUpdateForm / onAddForm 也能把真实车况画上去
       // ★ 单一快照：卡片全部字段写进 'cardSnap' 一个键（JSON），扩展所有推送都从它派生。
       // 之前扩展和 App 各读各的跨进程缓存 → 大卡/小卡不同步；现在只有一个数据源。
       const snap: CardSnapshot = {
-        title: this.carTitle.length > 0 ? this.carTitle : '哪吒车钥匙',
+        title: view.title,
         status: status,
         ok: ok,
-        lockOn: Store.str('cardLockOpen', '0'),
-        trunkOn: Store.str('cardTrunkOpen', '0'),
-        soc: this.socPct >= 0 ? String(this.socPct) : '',
-        fuel: this.fuelPct >= 0 ? String(this.fuelPct) : '',
-        evRange: this.rangeEv,
-        oilRange: this.rangeOil,
-        range: this.rangeTotal.length > 0 ? this.rangeTotal : this.rangeEv,
-        link: linked ? 'on' : 'off',
+        lockOn: view.lockOn,
+        trunkOn: view.trunkOn,
+        soc: view.soc ?? '',
+        fuel: view.fuel ?? '',
+        evRange: view.evRange ?? '',
+        oilRange: view.oilRange ?? '',
+        range: view.range ?? '',
+        link: view.link ?? 'off',
         upd: upd,
         logged: this.token.length > 0 ? '1' : '0',
         tk: this.token,
@@ -3743,48 +3746,29 @@ struct Index {
       Store.setStr('cardStatus', status);
       Store.setStr('cardOk', ok);
       Store.setStr('cardUpd', upd);
-      const base: CardPayload = {
-        title: this.carTitle.length > 0 ? this.carTitle : '哪吒车钥匙',
-        status: status,
-        ok: ok,
-        lockOn: Store.str('cardLockOpen', '0'),
-        trunkOn: Store.str('cardTrunkOpen', '0'),
-        // 这三项之前根本没传 → 卡片上永远显示「蓝牙未连」、电量/续航整行不显示
-        soc: this.socPct >= 0 ? String(this.socPct) : '',
-        range: this.rangeTotal.length > 0 ? this.rangeTotal : this.rangeEv,
-        link: linked ? 'on' : 'off',
-        // 电量与油量分开显示
-        fuel: this.fuelPct >= 0 ? String(this.fuelPct) : '',
-        evRange: this.rangeEv,
-        oilRange: this.rangeOil,
-        chg: this.chargingOn ? this.cardChgText() : ''
-      };
-      // 【2026-10-25 21:1x】内容没变就不推：系统对卡片刷新有限频，无变化的推送会吃掉配额，
-      // 真需要更新时反而被限流。每 10 分钟强制推一次兜底（万一某次推送被系统丢弃）。
-      // 签名必须覆盖所有会被渲染的字段，否则「只有链路变了」会被当成没变直接跳过推送。
-      // 卡片集合（id + 尺寸）也算进去：新加/改了尺寸的卡片必须立刻拿到一份完整数据。
-      const cardSig = base.status + '|' + base.ok + '|' + base.lockOn + '|' + base.trunkOn
-        + '|' + base.soc + '|' + base.range + '|' + base.link
-        + '|' + base.fuel + '|' + base.evRange + '|' + base.oilRange
-        + '|' + base.chg
-        + '|' + fids.join(',') + '|' + fdims.join(',');
+      const base: CardPayload = view;
+      // 内容签名＝cardView 的序列化；卡片集合（id+尺寸）只进「这一轮要不要推」的判断，
+      // 不进内容签名本身。新加/改了尺寸的卡片也必须立刻拿到一份完整数据。
+      const contentSig = JSON.stringify(view);
+      const cardSig = contentSig + '|' + fids.join(',') + '|' + fdims.join(',');
       this.log('[form] 卡片内容: ' + status
         + ' | 电量=' + (this.socPct >= 0 ? String(this.socPct) + '%' : '空')
         + ' 油量=' + (this.fuelPct >= 0 ? String(this.fuelPct) + '%' : '空')
         + ' 纯电=' + (this.rangeEv.length > 0 ? this.rangeEv : '空')
         + ' 油=' + (this.rangeOil.length > 0 ? this.rangeOil : '空')
-        + ' 链路=' + (linked ? 'on' : 'off')
+        + ' 链路=' + view.link
         + ' 来源=' + status
         + ' 卡片=' + fids.length + '张[' + fdims.join(',') + ']'
         + ' 快照rev=' + String(snap.rev) + ' 文件写入=' + String(this.snapFileWrites) + '次'
         + ' 锁=' + snap.lockOn + ' 尾门=' + snap.trunkOn);
       // 【2026-11-17 00:1x】去掉 Store 里的 extEvt（"扩展=21:26 rev=… age=2730s"）：
       // 那是启动时写死、之后永不更新的值，排查时被误读成"卡片数据 45 分钟没更新"。
-      if (cardSig === this.lastCardSig && Date.now() - this.lastCardPushAt < 10 * 60 * 1000) {
+      if (cardSig === this.lastCardSig + '|' + fids.join(',') + '|' + fdims.join(',')
+          && Date.now() - this.lastCardPushAt < 10 * 60 * 1000) {
         return;
       }
-      this.lastCardSig = cardSig;
-      this.lastCardPushAt = Date.now();
+      // 注意：lastCardSig / lastCardPushAt 只在真的推成功之后才赋值（见下面 sent>0 分支），
+      // 推送全失败时不能占掉这 10 分钟的名额，否则接下来的变化会一直被挡。
       let sent = 0;
       const dead: string[] = [];
       for (let i = 0; i < fids.length; i++) {
@@ -3839,7 +3823,17 @@ struct Index {
         }
       }
       if (sent > 0) {
+        this.lastCardSig = contentSig;
+        this.lastCardPushAt = Date.now();
+        this.lastCardCheap = contentSig;
         this.log('[form] 已刷新 ' + sent + ' 张卡片: ' + status);
+        if (sent < fids.length - dead.length) {
+          // 有卡片没推成（限流 / 系统侧未就绪）：1.2 秒后整批补推一次
+          this.log('[form] 部分卡片未推成（' + sent + '/' + fids.length + '）→ 1.2 秒后补推');
+          setTimeout(() => {
+            this.pushToForms(true).catch((e: Error) => this.log('[form] ' + e.message));
+          }, 1200);
+        }
       } else if (fids.length > 0) {
         // 【2026-11-20 23:1x】一张都没推成（卡片清单拿到了、updateForm 全失败）时，
         // 不能把这次当"已推送"占掉 10 分钟名额 —— 否则接下来 10 分钟的内容变化都会被挡掉。
@@ -4587,7 +4581,7 @@ struct Index {
       this.log('[backup] 备份区账号绑定 → ' + bakPhone);
       this.bkUnlocked = true;
       const kd = id.keyData.length > 0 ? parseKeyData(id.keyData) : null;
-      // ★【2026-10-29 00:0x】用户反馈：用一个数字账号登录，显示的账号却是 13900000000。
+      // ★【2026-10-29 00:0x】用户反馈：用 A 账号登录，界面上显示的却是另一个账号。
       // 真相：备份名只是**标签**，里面的账号是备份当时的登录账号。以前只显示账号，看着像串号。
       // 现在把「备份名 + 账号」一起显示；名字像手机号但与账号不一致时给出明确警告。
       this.bkVerified = name
@@ -4936,7 +4930,7 @@ struct Index {
     }
     // ★【2026-10-29 10:3x】这里原来也有 `m.phone === this.phone` —— 和自动恢复那条路是同一个坑：
     // 「用同一手机号创建、备份名却是别的号码」的老备份会被当成当前账号的，
-    // 于是登录 13900000000 弹出口令框却写着「备份 1611881404」。
+    // 于是登录 13800000000 弹出口令框却写着「备份 1000000000」。
     // 现在只认「备份名 == 当前登录账号」，别的一律不碰。
     let hit: BackupMeta | null = null;
     const want: string = this.bkSlug(this.phone);
@@ -5000,7 +4994,7 @@ struct Index {
     }
     // ★【2026-10-29 10:3x】只认「备份名 = 本机登录账号」的那一份。
     // 以前的判断里还有 `m.phone === phone`，会把「用同一手机号创建、但备份名是别的号码」的
-    // 老备份也当成自己的 → 登录 13900000000 却弹出「备份 1611881404」的口令框。
+    // 老备份也当成自己的 → 登录 13800000000 却弹出「备份 1000000000」的口令框。
     // 用户要求：登录哪个账号就只弹哪个账号（同名）的备份，别的一律不打扰。
     let hit: BackupMeta | null = null;
     const want: string = this.bkSlug(phone);
@@ -9925,8 +9919,8 @@ struct Index {
         // 正确做法：车主在官方 App「数字钥匙」里把钥匙**分享**给授权账号，然后授权账号登录本 App 取。
         this.needAbandon = true;
         this.log('→ 110202：该账号在这个 VIN 下已有一把车主钥匙（换公钥也签不出第二把，服务端按账号+VIN 判重）。');
-        this.log('   要把钥匙拿到本 App，需车主在官方哪吒 App：数字钥匙 → 分享钥匙 → 选本车 → 分享给 13900000000；'
-          + '分享后用 13900000000 登录本 App 点「签钥匙」，会走 status=1 直接下载原文那条分支。');
+        this.log('   要把钥匙拿到本 App，需车主在官方哪吒 App：数字钥匙 → 分享钥匙 → 选本车 → 分享给 13800000000；'
+          + '分享后用 13800000000 登录本 App 点「签钥匙」，会走 status=1 直接下载原文那条分支。');
       } else if (req0.code === 110405) {
         // 只读探测：账号对该车的授权是否有效、白名单里有没有钥匙
         try {
