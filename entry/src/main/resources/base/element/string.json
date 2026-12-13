@@ -1,0 +1,44 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "哪吒车钥匙"
+    },
+    {
+      "name": "module_desc",
+      "value": "哪吒车钥匙 · 蓝牙 / 车控"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "哪吒车钥匙 · 蓝牙 / 车控"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "哪吒车钥匙"
+    },
+    {
+      "name": "reason_bluetooth",
+      "value": "连接车辆蓝牙数字钥匙"
+    },
+    {
+      "name": "reason_background",
+      "value": "后台保持蓝牙连接以支持接近解锁"
+    },
+    {
+      "name": "reason_location",
+      "value": "蓝牙扫描需要定位权限（系统要求）"
+    },
+    {
+      "name": "form_desc",
+      "value": "钥匙状态，点一下打开哪吒车钥匙"
+    },
+    {
+      "name": "reason_motion",
+      "value": "判断是否正在走向车辆，用于调整蓝牙扫描频率省电"
+    },
+    {
+      "name": "reason_nl",
+      "value": "用于星闪测距"
+    }
+  ]
+}

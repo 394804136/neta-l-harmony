@@ -1,0 +1,18 @@
+{
+  "network-security-config": {
+    "base-config": {
+      "cleartext-traffic-permitted": false
+    },
+    "domain-config": [
+      {
+        "cleartext-traffic-permitted": true,
+        "domains": [
+          { "include-subdomains": true, "name": "neta.example.com" },
+          { "include-subdomains": false, "name": "192.168.1.10" },
+          { "include-subdomains": false, "name": "10.0.0.1" },
+          { "include-subdomains": false, "name": "127.0.0.1" }
+        ]
+      }
+    ]
+  }
+}

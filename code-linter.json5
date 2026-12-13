@@ -1,0 +1,21 @@
+{
+  // ArkTS 规范检查配置（DevEco Studio → Code Linter 同款规则集）
+  // 用法：DevEco 里 Tools → Code Linter，或 CI 里 code-linter -c code-linter.json5
+  "files": [
+    "**/*.ets",
+    "**/*.ts"
+  ],
+  "ignore": [
+    "**/build/**",
+    "**/oh_modules/**",
+    "**/node_modules/**",
+    "**/.hvigor/**",
+    "**/.preview/**"
+  ],
+  "ruleSet": [
+    "plugin:@performance/recommended",
+    "plugin:@typescript-eslint/recommended",
+    "plugin:@security/recommended"
+  ],
+  "rules": {}
+}

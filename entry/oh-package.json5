@@ -1,0 +1,10 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "哪吒L 车控 HAP",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}

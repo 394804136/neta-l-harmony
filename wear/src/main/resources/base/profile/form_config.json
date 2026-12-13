@@ -1,0 +1,33 @@
+{
+  "forms": [
+    {
+      "name": "watch_card",
+      "description": "$string:card_desc",
+      "src": "./ets/wearform/pages/WatchCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 466,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDefault": true,
+      "updateEnabled": false,
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2"
+      ],
+      "supportShapes": [
+        "circle",
+        "rect"
+      ],
+      "supportDeviceTypes": [
+        "wearable"
+      ],
+      "formConfigAbility": "ability://WearAbility",
+      "displayName": "$string:card_name",
+      "previewImages": [
+        "$media:card_preview_2x2"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面卡片（对应鸿蒙端的 2*4 服务卡片）：标题+状态+电量/油量 + 锁/尾门两个按钮 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/w_card_bg"
+    android:padding="14dp">
+
+    <!-- 第一行：哪吒L  已连接 -XXdBm   ● -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/w_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="哪吒L"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:textColor="#182431"/>
+
+        <TextView
+            android:id="@+id/w_status"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:text="未连接"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textSize="11sp"
+            android:textColor="#66727F"/>
+
+        <View
+            android:id="@+id/w_dot"
+            android:layout_width="8dp"
+            android:layout_height="8dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/w_dot_off"/>
+    </LinearLayout>
+
+    <!-- 电量 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="8dp">
+
+        <TextView
+            android:id="@+id/w_soc"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/w_tag_ev"
+            android:paddingLeft="9dp"
+            android:paddingRight="9dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="电量 —"
+            android:textSize="12sp"
+            android:textColor="#1A4FA0"/>
+
+        <TextView
+            android:id="@+id/w_ev"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="7dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text=""
+            android:textSize="11sp"
+            android:textColor="#66727F"/>
+    </LinearLayout>
+
+    <!-- 油量 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="6dp">
+
+        <TextView
+            android:id="@+id/w_fuel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/w_tag_oil"
+            android:paddingLeft="9dp"
+            android:paddingRight="9dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="油量 —"
+            android:textSize="12sp"
+            android:textColor="#8A5A12"/>
+
+        <TextView
+            android:id="@+id/w_oil"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="7dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text=""
+            android:textSize="11sp"
+            android:textColor="#66727F"/>
+    </LinearLayout>
+
+    <!-- 提示行：下发结果 / 最近更新 -->
+    <TextView
+        android:id="@+id/w_msg"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:text=""
+        android:textSize="10sp"
+        android:textColor="#8A94A0"/>
+
+    <!-- 按钮行：锁 / 尾门 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:layout_marginTop="4dp">
+
+        <ImageView
+            android:id="@+id/w_lock"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_marginEnd="14dp"
+            android:padding="11dp"
+            android:background="@drawable/w_chip_off"
+            android:src="@drawable/w_lock_closed"
+            android:scaleType="fitCenter"
+            android:contentDescription="车门锁"/>
+
+        <ImageView
+            android:id="@+id/w_trunk"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:padding="11dp"
+            android:background="@drawable/w_chip_off"
+            android:src="@drawable/w_trunk_closed"
+            android:scaleType="fitCenter"
+            android:contentDescription="后备箱"/>
+    </LinearLayout>
+</LinearLayout>

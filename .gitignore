@@ -1,0 +1,22 @@
+# 构建产物
+dist/
+keys/
+build/
+.hvigor/
+oh_modules/
+node_modules/
+*.hap
+*.app
+local.properties
+
+# 签名与证书
+*.p12
+*.cer
+*.p7b
+*.jks
+*.keystore
+*.pass
+*.csr
+
+# 系统
+.DS_Store

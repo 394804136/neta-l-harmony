@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "app.netal.hm",
+    "vendor": "personal",
+    "versionCode": 6153,
+    "versionName": "0.61.53",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

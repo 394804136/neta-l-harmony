@@ -1,0 +1,10 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "wear",
+  "version": "1.0.0",
+  "description": "哪吒L 手表端",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}

@@ -1,0 +1,10 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/ChgHistory",
+    "pages/FindCar",
+    "pages/Trips",
+    "pages/KeySharePage",
+    "pages/Qiankun"
+  ]
+}

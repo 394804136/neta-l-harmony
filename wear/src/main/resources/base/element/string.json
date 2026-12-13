@@ -1,0 +1,40 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "哪吒钥匙"
+    },
+    {
+      "name": "module_desc",
+      "value": "哪吒L 手表端"
+    },
+    {
+      "name": "ability_desc",
+      "value": "抬腕看车况与停车位置"
+    },
+    {
+      "name": "reason_net",
+      "value": "读取车辆状态"
+    },
+    {
+      "name": "reason_bt",
+      "value": "连接车辆蓝牙钥匙"
+    },
+    {
+      "name": "reason_loc",
+      "value": "算到车的方向和距离"
+    },
+    {
+      "name": "card_name",
+      "value": "哪吒钥匙"
+    },
+    {
+      "name": "card_desc",
+      "value": "点一下进车控"
+    },
+    {
+      "name": "reason_nl",
+      "value": "用于星闪测距"
+    }
+  ]
+}

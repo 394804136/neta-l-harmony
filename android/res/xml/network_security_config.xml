@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 明文 HTTP 放行：家里 NAS 的 2027(更新/日志) 与 10845(云端兜底) 走 http 时不能被拦。
+     ★ 2026-10-28 21:5x 实测日志：域名解析不了时，两个 IP 兜底全被
+       "Cleartext HTTP traffic to 192.168.1.10 not permitted" 干掉 → 检查更新/日志上传/云端兜底全废。 -->
+<network-security-config>
+    <!-- 公网域名仍然强制 HTTPS -->
+    <base-config cleartextTrafficPermitted="false"/>
+
+    <!-- 只在局域网/组网网段放行明文 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">192.168.1.10</domain>
+        <domain includeSubdomains="true">10.0.0.1</domain>
+        <domain includeSubdomains="true">192.168.1.0</domain>
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

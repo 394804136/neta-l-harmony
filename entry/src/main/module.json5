@@ -1,0 +1,147 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["default"],
+    // 引用网络安全配置：允许向更新服务器走明文 HTTP（局域网/组网备用地址）
+    "extensionAbilities": [
+      {
+        "name": "NetaWorkAbility",
+        "srcEntry": "./ets/workscheduler/NetaWorkAbility.ets",
+        "label": "$string:EntryAbility_label",
+        "type": "workScheduler"
+      },
+      {
+        "name": "NetaFormAbility",
+        "srcEntry": "./ets/form/NetaFormAbility.ets",
+        "label": "$string:EntryAbility_label",
+        "type": "form",
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
+      }
+    ],
+    "metadata": [
+      {
+        "name": "ohos.net.network_security_config",
+        "resource": "$profile:network_config"
+      }
+    ],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:app_icon",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:app_icon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        // 【2026-10-24 22:4x】加 location：定位长时任务作为防冻结的第二条腿
+        "backgroundModes": ["bluetoothInteraction", "location"],
+        "skills": [
+          {
+            "entities": ["entity.system.home"],
+            "actions": ["action.system.home"]
+          },
+          {
+            // 【2026-10-24 21:5x】NFC 标签唤起：手机碰一下贴好的标签，系统直接冷启动本应用。
+            // 标签 NDEF 里写 URI：netal://carkey
+            // 用途：App 被清理后不用翻图标，碰一下即可；系统级拉起，不依赖任何保活。
+            "actions": ["ohos.nfc.tag.action.TAG_FOUND"],
+            "uris": [
+              { "scheme": "netal", "host": "carkey" }
+            ]
+          }
+        ]
+      }
+    ],
+    "requestPermissions": [
+      {
+        "name": "ohos.permission.INTERNET"
+      },
+      {
+        "name": "ohos.permission.ACCESS_NEARLINK",
+        "reason": "$string:reason_nl",
+        "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" }
+      },
+      {
+        // 【2026-10-24 16:3x】connection.getDefaultNetSync 需要此普通权限。
+        // 之前没声明 → hasNet() 恒抛 Permission denied → 恒返回 false
+        // → 「到车门旁 5 秒没开门就云端解锁」永远走不到云端分支
+        "name": "ohos.permission.GET_NETWORK_INFO"
+      },
+      {
+        "name": "ohos.permission.ACCESS_BLUETOOTH",
+        "reason": "$string:reason_bluetooth",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      {
+        // 【2026-10-27 23:4x】定位权限：用于「人在远处靠近时保持进程存活」。
+        // 系统判定"仅扫描"不算真实蓝牙业务（实测：扫描一直在跑，任务照样 90 秒被挂起），
+        // 只有"已连接"或"正在定位"才算 → 用车载云端坐标 + 低频定位做真实业务，
+        // 距离小于阈值时再踢一脚扫描，实现「后台走到车边就解锁」。
+        "name": "ohos.permission.LOCATION",
+        "reason": "$string:reason_location",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      {
+        "name": "ohos.permission.APPROXIMATELY_LOCATION",
+        "reason": "$string:reason_location",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      {
+        "name": "ohos.permission.LOCATION_IN_BACKGROUND",
+        "reason": "$string:reason_location",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      {
+        // 【2026-10-28 13:4x】用于「检测手机上装了哪些地图 App」（normal 级，三方可用）
+        "name": "ohos.permission.GET_BUNDLE_INFO"
+      },
+      {
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING",
+        "reason": "$string:reason_background",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      {
+        // 【2026-10-29 21:0x】NFC 碰一碰唤起（skills 里的 TAG_FOUND）需要这个权限，
+        // 否则系统不会把 Tag 事件分发给本应用，声明了 skill 也收不到。
+        "name": "ohos.permission.NFC_TAG"
+      },
+      {
+        // 【b5804】计步/走动检测：判断人是不是在往车边走，决定扫描走静默档还是全速档。
+        // 注意：ACTIVITY_MOTION 是 user_grant 级，必须写明 reason + usedScene，否则构建报 00303218。
+        "name": "ohos.permission.ACTIVITY_MOTION",
+        "reason": "$string:reason_motion",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "always"
+        }
+      },
+      ]
+  }
+}

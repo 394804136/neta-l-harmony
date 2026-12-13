@@ -1,0 +1,76 @@
+{
+  "module": {
+    "name": "wear",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "WearAbility",
+    "deviceTypes": ["wearable"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [
+      {
+        "name": "WearAbility",
+        "srcEntry": "./ets/wearability/WearAbility.ets",
+        "description": "$string:ability_desc",
+        "icon": "$media:wear_icon_round",
+        "label": "$string:app_name",
+        "startWindowIcon": "$media:wear_icon_round",
+        "startWindowBackground": "$color:start_bg",
+        "exported": true,
+        // 长时任务必须在清单里声明后台模式，否则 startBackgroundRunning 直接报错
+        // （官方：未声明 backgroundModes 时该 API 会抛错，9800005 就是这个）
+        "backgroundModes": ["bluetoothInteraction", "location"],
+        "skills": [
+          { "entities": ["entity.system.home"], "actions": ["action.system.home"] }
+        ]
+      }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "WearFormAbility",
+        "srcEntry": "./ets/wearform/WearFormAbility.ets",
+        "label": "$string:app_name",
+        "type": "form",
+        "metadata": [
+          { "name": "ohos.extension.form", "resource": "$profile:form_config" }
+        ]
+      }
+    ],
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" },
+      {
+        "name": "ohos.permission.APPROXIMATELY_LOCATION",
+        "reason": "$string:reason_loc",
+        "usedScene": { "abilities": ["WearAbility"], "when": "inuse" }
+      },
+      {
+        "name": "ohos.permission.LOCATION",
+        "reason": "$string:reason_loc",
+        "usedScene": { "abilities": ["WearAbility"], "when": "inuse" }
+      },
+      {
+        "name": "ohos.permission.ACCESS_NEARLINK",
+        "reason": "$string:reason_nl",
+        "usedScene": { "abilities": ["WearAbility"], "when": "inuse" }
+      },
+      {
+        "name": "ohos.permission.ACCESS_BLUETOOTH",
+        "reason": "$string:reason_bt",
+        "usedScene": { "abilities": ["WearAbility"], "when": "always" }
+      },
+      {
+        "name": "ohos.permission.GET_NETWORK_INFO",
+        "reason": "$string:reason_net",
+        "usedScene": { "abilities": ["WearAbility"], "when": "inuse" }
+      },
+      {
+        // 若蓝牙模式不被放行，退回「持续定位」长时任务时后台才允许拿位置
+        "name": "ohos.permission.LOCATION_IN_BACKGROUND",
+        "reason": "$string:reason_loc",
+        "usedScene": { "abilities": ["WearAbility"], "when": "always" }
+      }
+    ]
+  }
+}
