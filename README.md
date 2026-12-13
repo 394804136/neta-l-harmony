@@ -12,9 +12,30 @@
 - **手表端**（`wear/`，HarmonyOS 手表）：贴近即解锁、状态卡片、桌面服务卡片
 - **车机端**（`android/`，Android 8.0+）：装在车机或备用安卓手机上，蓝牙钥匙 + 车况 + 远程车控
 - **车况守护**（`carpd/`，root 守护 dex）：车机上直读 VHAL 的 55 项真值，供三端取数
-- **车辆数据桥**（`vdsbridge/`，Android App）：不 root 的取数通道，借「美式」的 AIDL 共享服务读锁态/电源
+- **车辆数据桥**（`vdsbridge/`，Android App）：不 root 的取数通道，借第三方共享服务读锁态/电源
 
-> 仅用于车主自用与学习，与原厂无任何关系，不提供任何服务端。运行时需要你自己搭一套后端（接口约定见下），仓库里所有服务器地址、密钥、车端标识都是占位符。
+> 仅用于车主自用与学习，与原厂无任何关系。**不提供任何服务端、凭证或证书**；仓库里所有服务器地址、密钥、车端标识都是占位符。
+
+## 想把它跑起来
+
+三条路线，按你要的功能挑一条：
+
+| 路线 | 要补什么 | 得到什么 |
+|---|---|---|
+| **A 纯蓝牙** | 只改车机蓝牙 MAC | 无感解锁、离车上锁。不联网也能开门 |
+| **B A + 自建后端** | 再加一台 HTTP 服务器（几个只读端点） | 车况实时、远程车控、寻车、360 取图 |
+| **C B + 更新/备份/分享** | 再加版本、备份、分享接口 | 全部功能 |
+
+**📖 [用 AI 把你的 App 还原出来 → docs/RESTORE-WITH-AI.md](docs/RESTORE-WITH-AI.md)**
+
+那份文档里有：占位符逐项清单、可直接粘给 AI 的提示词、自建后端的接口契约（字段名与代码里的解析一致）、
+以及装上去之后按什么顺序自检。最短路径只有三步：
+
+```
+① core/AutoUnlock.ets 改成你的车机 MAC
+② 用自己的调试证书签名（发布签名的 HAP 不能用 hdc 安装，报 9568322）
+③ 装到手机上，靠近车
+```
 
 ## 功能
 
@@ -28,6 +49,9 @@
 
 三端共用同一套车控协议：BLE 握手与加密帧、云端接口、钥匙下发流程一致，界面与保活手段按平台各自重写。
 
+**开门不需要联网。** 解锁路径（会话/自动解锁/钥匙数据）对云端的引用是 0 处，车端本地就有白名单副本；
+断网、掉线、未登录都能开。只有「刚签发或刚改期限的新钥匙」需要车机联网从云端同步一次。
+
 ## 目录结构
 
 ```
@@ -39,42 +63,39 @@ wear/                     手表端（同 bundleName，deviceTypes=wearable）
 android/                  车机端（Java，无 Gradle：aapt2 + javac + d8 直接出包）
   src/com/netal/key/      蓝牙会话、钥匙派生、自动解锁、云端命令、守护服务
 carpd/                    车机侧车况守护（400 行 Java → 15 KB dex，app_process 以 root 跑）
-vdsbridge/                车辆数据桥（Android App，零 root：AIDL 读美式共享服务 → 本地 :26001）
+vdsbridge/                车辆数据桥（Android App，零 root：AIDL 读共享服务 → 本地 :26001）
+docs/                     还原指南、后端契约
 AppScope/                 应用级配置（版本号、图标）
 ```
 
-## 必须自己配的占位符
+## 占位符一览
 
-1. **服务地址**
-   - 鸿蒙：`entry/src/main/ets/core/Updater.ets` 的 `HOSTS`（`Share.ets` / `Accounts.ets` 同款列表）
-   - 安卓：`android/src/com/netal/key/` 下 `Updater.java`、`Backup.java`、`ParkApi.java`、`Crash.java`、`ShareClient.java`、`AccountsClient.java` 的 `HOSTS`
-   ```ts
-   static readonly HOSTS: string[] = [
-     'https://neta.example.com:10845',   // 公网入口
-     'http://192.168.1.10:2027',         // 局域网
-     'http://10.0.0.1:2027',             // 组网内
-   ];
-   ```
-   明文 HTTP 只在 `entry/src/main/resources/base/profile/network_config.json`（鸿蒙）和 `android/res/xml/network_security_config.xml` 列出的域名放行，换成自己的网段。
-2. **云端凭证**：`core/Api.ets` 与 `Api.java` 的 `APP_KEY` / `APP_SECRET` / `APP_ID`（占位符 `YOUR_APP_KEY`、`YOUR_APP_SECRET`、`YOUR_APP_ID`）。
-3. **备份通道令牌**：`core/Backup.ets`、`Backup.java` 的 `BACKUP_TOKEN`（`CHANGE_ME_BACKUP_TOKEN`）。
-4. **车端标识**：`core/AutoUnlock.ets` / `AutoUnlock.java` 按 MAC 与蓝牙名匹配，改成你自己车机的 MAC（占位符 `AA:BB:CC:DD:EE:FF`）。
-5. **签名**：`android/build.sh` 首次运行会在 `keys/release.jks` 生成自签名证书，可用 `KEYSTORE` 指定自己的 keystore；鸿蒙侧用 DevEco 自己的调试/发布证书。
+| 换什么 | 在哪 | 不改的后果 |
+|---|---|---|
+| 云端凭证 `APP_ID/APP_KEY/APP_SECRET` | `core/Api.ets`、`android/src/.../Api.java` | 发码返回 `30255`，界面显示「密钥失效」 |
+| 服务器地址 `HOSTS[]` | `core/{Updater,Share,Accounts,Backup,CarLoc}.ets`、`android/.../{Updater,Backup,ParkApi,Crash,ShareClient,AccountsClient}.java` | 车况/更新/备份不可用（蓝牙不受影响） |
+| 蓝牙 MAC 与广播名 | `core/AutoUnlock.ets`、`AutoUnlock.java` | 自动解锁扫不到车 |
+| 备份口令 | `core/Backup.ets`、`Backup.java` | 备份写不进去 |
+| 明文 HTTP 放行 | `resources/base/profile/network_config.json`、`android/res/xml/network_security_config.xml` | 用 `http://` 连内网会被系统拦 |
 
-## 后端接口（需自建）
+末尾那句「不改的后果」是排查时最有用的：**能发码失败就是凭证，能开车门但车况空白就是地址。**
 
-App 只依赖 HTTP，最小的几个：
+## 后端接口
+
+客户端只用 HTTP，主要几个（完整契约见 [docs/RESTORE-WITH-AI.md](docs/RESTORE-WITH-AI.md)）：
 
 ```
-GET  /car/status     车况快照（JSON，字段见 core/CarTruth.ets；数据源是 carpd 的 :26002/props）
-GET  /lock           锁态（{"locked":1|2,"lockText":"已闭锁"}）
-POST /car/cmd        远程车控下发
-GET  /findcar/*      360 取图
-GET  /charge/live    充电实时功率/电流（可选）
-POST /log            调试日志上传（可选）
+GET  /car/status      车况快照
+GET  /lock            锁态/电源（秒级）
+GET  /car             车辆位置
+GET  /car/set?op=&value=   远程写（回读校验）
+GET  /findcar/*       360 取图
+GET  /charge/live     充电实时（可选）
+GET  /versions.json   自更新（可选）
+/acct/* /backup* /share*   账号、备份、分享（可选）
 ```
 
-服务端实现不在本仓库内。
+服务端实现不在本仓库内，也不提供。
 
 ## 构建
 
@@ -101,7 +122,7 @@ ANDROID_SDK=$HOME/android/sdk ./build.sh    # 需要 build-tools 33 与 JDK 8+
 - 手表熄屏后 WiFi 休眠，调试用 hdc 会掉线
 - 车况真值依赖 `carpd/` 在车机上以 root 运行；它怎么开机自启取决于你的车，仓库只给守护脚本本身
 - `vdsbridge/` 只有锁态、电源、过渡位三个语义字段，且绑定的是第三方 App 的私有 AIDL，对方升级就可能失效
-- 车机端走官方云 API，凭证需自行申请，仓库内不含真实凭证
+- 云端接口凭证需自行取得，仓库内不含真实凭证；拿不到就只能走纯蓝牙路线
 - 首次签钥匙必须联网；签完之后纯蓝牙通道不受云端影响
 
 ## 许可
