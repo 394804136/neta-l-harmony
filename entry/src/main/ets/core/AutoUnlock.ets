@@ -21,6 +21,7 @@ import { KeyData } from './KeyData';
 import { BleVeStatus } from './VeStatus';
 import { DeviceKey } from './Key';
 import { Store } from './Store';
+import { Rssi } from './RssiCfg';
 import { thermal } from '@kit.BasicServicesKit';
 import {
   UnlockState, AutoUnlockConfig, DeviceLike, defaultConfig, backoffMs, pickTarget,
@@ -633,7 +634,7 @@ export class AutoUnlockEngine {
       this.farThrottle = false;
       this.sink('log', '[far] 收到车的广播（' + target.rssi + 'dBm）→ 解除远距省电，按蓝牙节奏扫描');
     }
-    if (target.rssi < -85 && !improving) {
+    if (target.rssi < Rssi.PASSING && !improving) {
       this.hunting = true;
       this.sink('scan', '信号 ' + target.rssi + 'dBm 但没在变强（上次 ' + prevSeen
         + '，可能只是路过），先不连');
@@ -1051,9 +1052,9 @@ export class AutoUnlockEngine {
     const seenFresh = this.seenRssiAt > 0 && Date.now() - this.seenRssiAt < 120000;
     // 16:44:22 那次读数 -96（上一次也是 -96，不算"变弱"）→ 仍硬连，2.5 秒 GATT 超时白等。
     // 低于 -92 属于"连上也摸不到服务"的距离，直接扫描更划算。
-    const fading = (this.prevSeenRssi !== 0 && this.lastSeenRssi < -85
+    const fading = (this.prevSeenRssi !== 0 && this.lastSeenRssi < Rssi.FADING
       && this.lastSeenRssi <= this.prevSeenRssi - 1 && seenFresh)
-      || (seenFresh && this.lastSeenRssi < -92);
+      || (seenFresh && this.lastSeenRssi < Rssi.FADING_FRESH);
     if (fading) {
       this.sink('log', '[' + reason + '] 读数 ' + this.lastSeenRssi + 'dBm 且比上次 '
         + this.prevSeenRssi + ' 更弱（没在变强）→ 不抢先直连，改扫描');
@@ -1144,7 +1145,7 @@ export class AutoUnlockEngine {
 
   /** 蓝牙信号判定的「在车边」（≥ -70dBm 且 60 秒内有读数） */
   private bleNear(): boolean {
-    return this.bleSeen() && this.lastSeenRssi >= -70;
+    return this.bleSeen() && this.lastSeenRssi >= Rssi.AT_CAR;
   }
 
   /** 远近的唯一口径：能收到车广播看 BLE，收不到才看 GPS。 */
@@ -2078,7 +2079,7 @@ export class AutoUnlockEngine {
           + this.cfg.minConnectRssi + ' → 本次连接超时压到 2.5 秒');
       }
       // 【b6048】信号 ≥ -70 说明人就站在车边、车醒着 → 催醒阶梯给短等待
-      const strongSignal = recentRssi >= -70;
+      const strongSignal = recentRssi >= Rssi.AT_CAR;
       const conn = s.connect(this.carMac, this.keyData, this.devKey, this.sessionCfg,
         connTmo, strongSignal);
       await Promise.race([
@@ -2140,7 +2141,7 @@ export class AutoUnlockEngine {
         // 还要干等，体验比前天版本差很多（那时失败只等 6 秒就重试）。
         // 【2026-11-27 铁律：一切围绕最快连上】车边判定加上 BLE 实测信号：
         // 13:51 的日志里人在车上（-52dBm），但 lastDistM（GPS）>30m，被判成"远"→ 白等 12 秒。
-        const rssiNear = this.lastSeenRssi >= -70 && (Date.now() - this.seenRssiAt < 60000);
+        const rssiNear = this.lastSeenRssi >= Rssi.AT_CAR && (Date.now() - this.seenRssiAt < 60000);
         const nearMove = this.walking || this.atCar || this.nearBy() || this.lastDistM <= 30 || rssiNear;
         if (this.chTimeoutStreak >= 3) {
           this.chTimeoutStreak = 0;
@@ -2563,7 +2564,7 @@ export class AutoUnlockEngine {
           this.cloudOpened = true;
           this.sink('log', '靠近车辆（' + v + 'dBm），云控解锁');
           this.cloudUnlockFn().catch((e: Error) => this.sink('warn', '云控解锁失败:' + e.message));
-        } else if (!near && v <= -85 && this.cloudOpened && !this.bleOnly && this.cloudLockFn !== null) {
+        } else if (!near && v <= Rssi.FADING && this.cloudOpened && !this.bleOnly && this.cloudLockFn !== null) {
           this.cloudOpened = false;
           this.cloudCooldownUntil = nowMs + 60000;
           this.sink('log', '已远离（' + v + 'dBm），云控上锁');

@@ -1,5 +1,6 @@
 import { CarLocApi } from './CarLoc';
 import { Store } from './Store';
+import { Rssi } from './RssiCfg';
 
 /**
  * 阈值云备份。
@@ -16,11 +17,11 @@ export class CfgSync {
 
   private static body(): string {
     return JSON.stringify({
-      thUnlock: Store.num('thUnlock', -95),
-      thHold: Store.num('thHold', -95),
-      thTicks: Store.num('thTicks', 4),
-      thSamples: Store.num('thSamples', 3),
-      thSend: Store.num('thSend', -77),
+      thUnlock: Store.num('thUnlock', Rssi.TH_UNLOCK_DEFAULT),
+      thHold: Store.num('thHold', Rssi.TH_HOLD_DEFAULT),
+      thTicks: Store.num('thTicks', Rssi.TH_TICKS_DEFAULT),
+      thSamples: Store.num('thSamples', Rssi.TH_SAMPLES_DEFAULT),
+      thSend: Store.num('thSend', Rssi.TH_SEND_DEFAULT),
       strictGate: Store.str('strictGate', '1'),
       thOpen: Store.str('thOpen', '0'),
       at: Date.now()

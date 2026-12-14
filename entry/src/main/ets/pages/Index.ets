@@ -52,6 +52,7 @@ import { ApiResp } from '../core/Api';
 import { NetaBle, ScannedDevice } from '../core/Ble';
 import { NetaSession, SessionConfig } from '../core/Session';
 import { Store } from '../core/Store';
+import { Rssi } from '../core/RssiCfg';
 import { geoLocationManager } from '@kit.LocationKit';
 import { AutoUnlockEngine } from '../core/AutoUnlock';
 import { AutoUnlockConfig, defaultConfig } from '../core/UnlockPolicy';
@@ -70,6 +71,9 @@ import { AnimIcon, BlinkDot } from './components/AnimIcon';
 import { StateIcon } from './components/StateIcon';
 import { StatTile } from './components/StatTile';
 import { Theme } from '../core/Theme';
+import { CarProfileCard } from './sections/CarProfileCard';
+import { AmapKeyCard } from './sections/AmapKeyCard';
+import { CloudTestPage } from './sections/CloudTestPage';
 import { LiveFeed } from '../core/LiveFeed';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import { Updater, UpdateInfo } from '../core/Updater';
@@ -289,12 +293,12 @@ struct Index {
   /** 是否需要「作废旧车主钥匙并重签」：只有遇到 110202 或车端 钥匙 v-1 才置 true */
   @State needAbandon: boolean = false;
   // ── 自动解锁判定阈值（界面可调，存 Store，改完立即应用）──
-  @State thUnlock: number = -95;   // 建连门槛（多远开始连）
-  @State thHold: number = -95;     // 保持门槛（低了就主动断链 → 车端闭锁）
-  @State thTicks: number = 4;      // 抖动拍数
-  @State thSamples: number = 3;    // 平滑样本数
+  @State thUnlock: number = Rssi.TH_UNLOCK_DEFAULT;   // 建连门槛（多远开始连）
+  @State thHold: number = Rssi.TH_HOLD_DEFAULT;     // 保持门槛（低了就主动断链 → 车端闭锁）
+  @State thTicks: number = Rssi.TH_TICKS_DEFAULT;      // 抖动拍数
+  @State thSamples: number = Rssi.TH_SAMPLES_DEFAULT;    // 平滑样本数
   /** 【b6091】发蓝牙解锁帧的信号门槛（走到多近才主动开锁），改完立即生效 */
-  @State thSend: number = -77;
+  @State thSend: number = Rssi.TH_SEND_DEFAULT;
   /** 【2026-12-12】上次把阈值推到服务器的时间（节流用） */
   private cfgPushAt: number = 0;
   /** 节流窗口内的最后一改：补一次推送，否则停手那一刻的值永远上不去 */
@@ -798,8 +802,8 @@ struct Index {
 
   /** 车旁冷启动重连用的 RSSI 区间：≥ -72 视为站在车门边、≤ -82 或已解锁视为离开。
    *  只决定「要不要补一次连接」，不推断锁态（锁态只认车端/云端真值）。 */
-  private static readonly UNLOCK_RSSI: number = -72;
-  private static readonly LOCK_RSSI: number = -82;
+  private static readonly UNLOCK_RSSI: number = Rssi.COLD_UNLOCK;
+  private static readonly LOCK_RSSI: number = Rssi.COLD_LOCK;
   // ── 车边重连（纯蓝牙模式）【2026-11-15 10:4x 重设计】──
   /** 进解锁区间后先等这么久才动第一次（正常握手 2.5~3.5 秒，留足余量） */
   private static readonly NEAR_FIRST_MS: number = 6000;
@@ -2061,7 +2065,7 @@ struct Index {
     if (scanRssi !== 0 && (rssi === 0 || scanRssi > rssi)) {
       rssi = scanRssi;
     }
-    const near = rssi === 0 || rssi >= -80;
+    const near = rssi === 0 || rssi >= Rssi.NEAR;
     if (!near) {
       if (this.linkFailCount >= 3) {
         this.log('[alert] 链路连续失败 ' + this.linkFailCount + ' 次但人在远处（rssi='
@@ -7822,7 +7826,7 @@ struct Index {
     }
     this.thTicks = Store.num('thTicks', ac.holdTicks);
     this.thSamples = Store.num('thSamples', ac.rssiSamples);
-    this.thSend = Store.num('thSend', -77);
+    this.thSend = Store.num('thSend', Rssi.TH_SEND_DEFAULT);
     // 首装/重装（本地没有 cfgSynced 标记）→ 先拉服务器那份；以后每次启动只把本地推上去
     if (Store.num('cfgSynced', 0) === 0) {
       this.bootstrapCfg();
@@ -12552,7 +12556,20 @@ struct Index {
         this.topPillOverlay()
       }
       if (this.showCloudTest) {
-        this.cloudTestPage()
+        CloudTestPage({
+          oprExecOpr: this.oprExecOpr, oprExecParams: this.oprExecParams, noteText: this.noteText,
+          pendingOpr: this.pendingOpr, lastOpr: this.lastOpr, cstLogs: this.cstLogs, oprList: this.oprButtons(),
+          labelOf: (o: number) => this.cmdLabel(o, '未登记'),
+          onBack: () => { this.showCloudTest = false; },
+          onClearTags: () => { this.clearTags(); },
+          onClearRecords: () => { this.oprRecords = []; this.cstLogs = []; },
+          onExecManual: () => { this.execOprManual(); },
+          onOneOpr: (o: number) => { this.oneOpr(o); },
+          onSaveNote: () => { this.saveTypedNote(); },
+          onInputOpr: (v: string) => { this.oprExecOpr = v; },
+          onInputParams: (v: string) => { this.oprExecParams = v; },
+          onInputNote: (v: string) => { this.noteText = v; }
+        })
       }
     }
     .width('100%')
@@ -12561,172 +12578,6 @@ struct Index {
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
-  /** 云端单步测试整页（点"云控测试"进入；一个 opr 一个按键 + 自填备注） */
-  @Builder
-  cloudTestPage() {
-    Column({ space: 10 }) {
-      Row({ space: 10 }) {
-        Button('返回')
-          .height(34)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text1)
-          .backgroundColor(Theme.card)
-          .borderRadius(17)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.showCloudTest = false; })
-        Text('云端单步测试')
-          .fontSize(Theme.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Theme.text1)
-          .layoutWeight(1)
-        Button('清标签')
-          .height(34)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text2)
-          .backgroundColor(Theme.card)
-          .borderRadius(17)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.clearTags(); })
-        Button('清空记录')
-          .height(34)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text2)
-          .backgroundColor(Theme.card)
-          .borderRadius(17)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.oprRecords = []; this.cstLogs = []; })
-      }
-      .width('100%')
-
-      .width('100%')
-
-      // 【2026-11-05 17:5x ②】手输 opr + params 执行器（借鉴「哪吒美式」的命令执行面板形态）。
-      // 原来的单步测试只能点已登记的 opr，遇到没登记的（如冷暖箱 64/65/66）就没法测。
-      Column({ space: 6 }) {
-        Row({ space: 6 }) {
-          TextInput({ placeholder: 'opr，例如 64', text: this.oprExecOpr })
-            .type(InputType.Number)
-            .height(34)
-            .fontSize(Theme.fsSub)
-            .layoutWeight(1)
-            .backgroundColor(Theme.fill)
-            .borderRadius(Theme.rChip)
-            .onChange((v: string) => { this.oprExecOpr = v; })
-          TextInput({ placeholder: 'params（可空），例如 [{"temp":24.0}]', text: this.oprExecParams })
-            .height(34)
-            .fontSize(Theme.fsSub)
-            .layoutWeight(2)
-            .backgroundColor(Theme.fill)
-            .borderRadius(Theme.rChip)
-            .onChange((v: string) => { this.oprExecParams = v; })
-          Button('执行')
-            .height(34)
-            .fontSize(Theme.fsSub)
-            .fontColor(Theme.textOnBrand)
-            .backgroundColor(Theme.brand)
-            .borderRadius(Theme.rChip)
-            .hoverEffect(HoverEffect.Auto).onClick(() => { this.execOprManual(); })
-        }
-        .width('100%')
-        Text('手输执行：直接下发 rvcAll，结果进下面记录（含外层 code / 内层 code+description）')
-          .fontSize(Theme.fsTag)
-          .fontColor(Theme.text3)
-          .width('100%')
-      }
-      .width('100%')
-
-      Scroll() {
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-          ForEach(this.oprButtons(), (o: number) => {
-            Column({ space: 2 }) {
-              Text(String(o))
-                .fontSize(Theme.fsBody)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Theme.text1)
-              Text(this.cmdLabel(o, '未登记'))
-                .fontSize(Theme.fsTag)
-                .fontColor(Theme.text3)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .width(64)
-            .height(52)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-            .backgroundColor(this.lastOpr === o ? Theme.okBg : Theme.card)
-            .borderRadius(10)
-            .margin({ right: 8, bottom: 8 })
-            .hoverEffect(HoverEffect.Auto).onClick(() => { this.oneOpr(o); })
-          }, (o: number) => String(o))
-        }
-        .width('100%')
-      }
-      .height(180)
-      .scrollBar(BarState.Off)
-      .width('100%')
-
-      Row({ space: 8 }) {
-        Text(this.pendingOpr > 0 ? ('opr=' + this.pendingOpr) : (this.lastOpr > 0 ? ('opr=' + this.lastOpr) : '备注'))
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.brand)
-        TextInput({ placeholder: '车实际做了什么？(在这里打字)', text: this.noteText })
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(Theme.fsSub)
-          .backgroundColor(Theme.card)
-          .borderRadius(Theme.rChip)
-          .onChange((v: string) => { this.noteText = v; })
-        Button('保存')
-          .height(38)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.textOnBrand)
-          .backgroundColor(Theme.brand)
-          .borderRadius(Theme.rChip)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.saveTypedNote(); })
-      }
-      .width('100%')
-
-      Row({ space: 8 }) {
-        Text('云控测试日志')
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text1)
-          .fontWeight(FontWeight.Medium)
-        Text('共 ' + this.cstLogs.length + ' 条（不会被调试页日志刷掉）')
-          .fontSize(Theme.fsTag)
-          .fontColor(Theme.text3)
-          .layoutWeight(1)
-      }
-      .width('100%')
-
-      Scroll() {
-        Column({ space: 6 }) {
-          if (this.cstLogs.length === 0) {
-            Text('还没有记录。点上面任一编号单独发一条指令，15 秒后会自动回读车况。')
-              .fontSize(Theme.fsTag)
-              .fontColor(Theme.text3)
-              .width('100%')
-          } else {
-            ForEach(this.cstLogs, (line: string) => {
-              Text(line)
-                .fontSize(Theme.fsSub)
-                .fontColor(Theme.text2)
-                .width('100%')
-                .textAlign(TextAlign.Start)
-            }, (line: string, idx: number) => String(idx) + line)
-          }
-        }
-        .width('100%')
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .align(Alignment.TopStart)
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ left: Theme.padPage, right: Theme.padPage, top: 14, bottom: 14 })
-    .backgroundColor(Theme.bg)
-  }
-
-  /** 某个 opr 是否已有记录（按钮标绿提示"已验证"） */
-
-  /** 顶部胶囊（屏幕最上方悬浮，不占布局） */
   @Builder
   topPillOverlay() {
     if (this.topPillVisible) {
@@ -14229,11 +14080,30 @@ struct Index {
           .padding({ left: 4 })
 
         // 【2026-10-30 01:1x】车辆档案 / 车机系统（官方 4 个接口实测可用）
-        this.carProfileCard()
+        CarProfileCard({
+          profileAt: this.profileAt, otaVer: this.otaVer, otaNotes: this.otaNotes, otaOpen: this.otaOpen,
+          carCfgName: this.carCfgName, plateNo: this.plateNo, mileageKm: this.mileageKm,
+          useDays: this.useDays, saleDate: this.saleDate,
+          bleLine: this.bleCarLine(), authSummaryText: this.authSummary(), authUsers: this.authUsers,
+          authOpen: this.authOpen,
+          onReload: () => { this.loadCarProfile(); },
+          onToggleOta: () => { this.otaOpen = !this.otaOpen; },
+          onToggleAuth: () => { this.authOpen = !this.authOpen; }
+        })
 
         // 【2026-10-29 09:3x】定位/逆地理的高德 Key 入口从调试页挪到车况页最下面
         // （用户在哪看地址，就在哪配 key）
-        this.amapKeyCard()
+        AmapKeyCard({
+          keyIn: this.amapKeyIn, configured: Store.str('amapKey', '').length > 0,
+          busy: this.amapKeyBusy, msg: this.amapKeyMsg,
+          onInput: (v: string) => { this.amapKeyIn = v; },
+          onSave: () => { this.saveAmapKey(); },
+          onClear: () => {
+            Store.setStr('amapKey', '');
+            this.amapKeyIn = '';
+            this.amapKeyMsg = '已清除，仍可用免 key 的门牌级地址';
+          }
+        })
         // ── 数据来源与新鲜度（D）【2026-11-14 20:1x】──
         // 用户反馈过「图标/电量有时候不准」：不准时多半是某条数据源已经旧了（蓝牙断开后
         // 界面还沿用旧值、云端被限流没刷新）。这里把三条来源各自的年龄摊开，不用猜。
@@ -15705,168 +15575,6 @@ struct Index {
   }
 
   /**
-   * 车辆档案 / 车机系统（官方 4 个接口，2026-10-30 实测全通）：
-   *   OTA 版本 + 升级公告 · 车型配置 · 里程/用车天数/销售日期 · 车牌号
-   * 注意：全部直接读 this.xxx 状态，不要往 @Builder 里传参数（传了点了不刷新）。
-   */
-  @Builder
-  carProfileCard() {
-    Column({ space: 8 }) {
-      Row() {
-        Text('车辆档案 · 车机系统')
-          .fontSize(Theme.fsTitle)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Theme.text1)
-        Blank()
-        Text(this.profileAt.length > 0 ? ('更新 ' + this.profileAt) : '未加载')
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text3)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.loadCarProfile(); })
-      }
-      .width('100%')
-
-      // 车机固件版本
-      Row() {
-        Text('车机系统')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.otaVer.length > 0 ? ('版本 ' + this.otaVer) : '—')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text1)
-        if (this.otaNotes.length > 0) {
-          Text(this.otaOpen ? ' 收起' : ' 公告 ›')
-            .fontSize(Theme.fsSub)
-            .fontColor(Theme.brand)
-            .hoverEffect(HoverEffect.Auto).onClick(() => { this.otaOpen = !this.otaOpen; })
-        }
-      }
-      .width('100%')
-
-      if (this.otaOpen && this.otaNotes.length > 0) {
-        Text(this.otaNotes)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text2)
-          .width('100%')
-          .padding(10)
-          .backgroundColor(Theme.fill)
-          .borderRadius(10)
-      }
-
-      // 车型 / 车牌
-      Row() {
-        Text('车型')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.carCfgName.length > 0 ? this.carCfgName : '—')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text1)
-      }
-      .width('100%')
-
-      Row() {
-        Text('车牌')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.plateNo.length > 0 ? this.plateNo : '未登记')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text1)
-      }
-      .width('100%')
-
-      // 里程 / 用车天数
-      Row() {
-        Text('总里程')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.mileageKm > 0 ? (this.mileageKm + ' km') : '—')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text1)
-      }
-      .width('100%')
-
-      Row() {
-        Text('用车')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.useDays > 0 ? (this.useDays + ' 天' + (this.saleDate.length > 0 ? '（' + this.saleDate + ' 起）' : '')) : '—')
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text3)
-      }
-      .width('100%')
-
-      // ── 车的蓝牙（App 记住的：连过哪台设备）──
-      Row() {
-        Text('车的蓝牙')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.bleCarLine())
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text3)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .textAlign(TextAlign.End)
-      }
-      .width('100%')
-
-      // ── 被授权用户（车厂 listUserAuthPage 实测返回）──
-      Divider().color(Theme.fill).margin({ top: 4, bottom: 2 })
-      Row() {
-        Text('被授权用户')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.authSummary())
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text1)
-        Text(this.authSummary().indexOf('人') >= 0 ? (this.authOpen ? ' 收起' : ' 详情 ›') : '')
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.brand)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.authOpen = !this.authOpen; })
-      }
-      .width('100%')
-
-      if (this.authOpen && this.authUsers.length > 2) {
-        ForEach(this.authList(), (u: Record<string, string>) => {
-          Column({ space: 2 }) {
-            Row() {
-              Text((u['name'].length > 0 ? u['name'] : '未具名') + '  ' + u['phone'])
-                .fontSize(Theme.fsSub)
-                .fontColor(Theme.text1)
-              Blank()
-              Text(u['end'].length > 0 ? ('至 ' + u['end']) : '')
-                .fontSize(Theme.fsTag)
-                .fontColor(Theme.text3)
-            }
-            .width('100%')
-            Text(u['start'].length > 0 ? ('授权于 ' + u['start']) : '')
-              .fontSize(Theme.fsTag)
-              .fontColor(Theme.text3)
-              .width('100%')
-          }
-          .width('100%')
-          .padding({ top: 4 })
-        }, (u: Record<string, string>) => u['phone'] + u['start'])
-      }
-
-      Text('数据来源：车厂 appapi 的车辆配置 / 健康档案 / OTA / 授权用户接口')
-        .fontSize(Theme.fsTag)
-        .fontColor(Theme.text3)
-        .width('100%')
-    }
-    .width('100%')
-    .padding(14)
-    .backgroundColor(Theme.card)
-    .borderRadius(Theme.rPage)
-  }
-
-  /**
    * 车到底在不在开。
    * 【2026-10-30 10:2x】原来只看 carLoc.speed < 1，而 Traccar 停稳后车机就不再上报，
    * 最后一条位置往往还带着"滑行到停"的速度 → 永远显示行驶中。
@@ -15921,71 +15629,6 @@ struct Index {
   }
 
   // ═══════════════════════ 调试 ═══════════════════════
-  /** 定位 · 高德 Key（逆地理/小区楼栋靠它，不填也有门牌级兜底） */
-  @Builder
-  amapKeyCard() {
-    Column({ space: 8 }) {
-      Row() {
-        Text('定位 · 高德 Key')
-          .fontSize(Theme.fsTitle)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Theme.text1)
-        Blank()
-        Text(Store.str('amapKey', '').length > 0 ? '已配置 ✓' : '未配置')
-          .fontSize(Theme.fsSub)
-          .fontColor(Store.str('amapKey', '').length > 0 ? Theme.ok : Theme.text3)
-      }
-      .width('100%')
-
-      Text('填了就能把定位解析到「小区/楼栋」；不填只能到门牌号。申请：console.amap.com → Key → 服务平台选「Web服务」')
-        .fontSize(Theme.fsSub)
-        .fontColor(Theme.text3)
-        .width('100%')
-
-      TextInput({ placeholder: '粘贴高德 Web 服务 Key（32 位）', text: this.amapKeyIn })
-        .height(40)
-        .fontSize(Theme.fsSub)
-        .backgroundColor(Theme.bg)
-        .borderRadius(10)
-        .onChange((v: string) => { this.amapKeyIn = v; })
-
-      Row({ space: 8 }) {
-        Button(this.amapKeyBusy ? '验证中…' : '保存并测试')
-          .height(34)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.textOnBrand)
-          .backgroundColor(Theme.brand)
-          .borderRadius(17)
-          .enabled(!this.amapKeyBusy)
-          .hoverEffect(HoverEffect.Auto).onClick(() => { this.saveAmapKey(); })
-        Button('清除')
-          .height(34)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text2)
-          .backgroundColor(Theme.bg)
-          .borderRadius(17)
-          .hoverEffect(HoverEffect.Auto).onClick(() => {
-            Store.setStr('amapKey', '');
-            this.amapKeyIn = '';
-            this.amapKeyMsg = '已清除，仍可用免 key 的门牌级地址';
-          })
-      }
-      .width('100%')
-
-      if (this.amapKeyMsg.length > 0) {
-        Text(this.amapKeyMsg)
-          .fontSize(Theme.fsSub)
-          .fontColor(Theme.text2)
-          .width('100%')
-      }
-    }
-    .width('100%')
-    .padding(Theme.padCard)
-    .backgroundColor(Theme.card)
-    .borderRadius(Theme.rCard)
-    .alignItems(HorizontalAlign.Start)
-  }
-
   /** 保存高德 Key 并当场用一个真实坐标验证 */
   private async saveAmapKey(): Promise<void> {
     const k: string = this.amapKeyIn.trim();
@@ -16194,9 +15837,9 @@ struct Index {
       return;
     }
     // 距离门限：信号弱于 -90dBm 一律不发（离车太远，误触风险）
-    if (this.unlockRssi !== 0 && this.unlockRssi < -90) {
+    if (this.unlockRssi !== 0 && this.unlockRssi < Rssi.SEND_MIN) {
       this.toast('信号太弱（' + this.unlockRssi + ' dBm），请靠近车辆');
-      this.log('[rpa] 拒绝下发：RSSI ' + this.unlockRssi + ' < -90');
+      this.log('[rpa] 拒绝下发：RSSI ' + this.unlockRssi + ' < ' + Rssi.SEND_MIN);
       return;
     }
     this.parkDir = dir;
@@ -16840,7 +16483,7 @@ struct Index {
     if (this.parkReady()) {
       return this.unlockState + sig;
     }
-    if (rs !== 0 && rs < -90) {
+    if (rs !== 0 && rs < Rssi.SEND_MIN) {
       return '信号太弱（' + rs + ' dBm）· 请靠近车辆';
     }
     return this.unlockState + sig;
@@ -16855,7 +16498,7 @@ struct Index {
       return false;
     }
     const rs = this.unlockRssi;
-    return rs === 0 || rs >= -90;
+    return rs === 0 || rs >= Rssi.SEND_MIN;
   }
 
   /** 进入直进直出会话（车控17 + msgId12 动作1 子码4），车不会动 */

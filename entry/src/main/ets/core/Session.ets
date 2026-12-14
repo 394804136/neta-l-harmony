@@ -1,6 +1,7 @@
 import { PbWriter, PbReader, PbField } from './Pb';
 import { parseVehicleStatus, BleVeStatus, bleStatusSummary } from './VeStatus';
 import { b64encode, md5Hex, fromUtf8 } from './Hex';
+import { Rssi } from './RssiCfg';
 import { DeviceKey } from './Key';
 import { KeyData } from './KeyData';
 import { NetaBle, BleLog } from './Ble';
@@ -1253,7 +1254,7 @@ export class NetaSession {
         const v = Math.round(sum / this.rssiHist.length);
         // 接近时"环境静默"：车端靠它自己收我们的包测距，空口越干净它测得越准。
         // RSSI 进入 -80 以内就把车况查询间隔从 20 秒拉到 45 秒 —— 这条是活的，别删。
-        const nearAir = v >= -80;
+        const nearAir = v >= Rssi.NEAR;
         const next = nearAir ? 45000 : 20000;
         if (this.keepAliveSent <= 5 || this.keepAliveSent % 10 === 0) {
           this.log('轮询间隔: ' + next + 'ms（RSSI=' + raw + ' 均值=' + v + (nearAir ? '，靠得近' : '，离得远') + '）');

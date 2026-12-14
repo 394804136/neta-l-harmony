@@ -5,6 +5,8 @@
  * 不需要 shim / loader。引擎(AutoUnlock.ets)负责把系统能力接进来。
  */
 
+import { Rssi } from './RssiCfg';
+
 export type UnlockState =
   'idle' | 'scanning' | 'connecting' | 'armed' | 'backoff' | 'paused' | 'error';
 
@@ -54,7 +56,7 @@ export function defaultConfig(): AutoUnlockConfig {
     // 代价是每分钟扫描包数略增，实测仍在可接受范围。
     scanTimeoutMs: 2500,
     scanGapMs: 8000,
-    nearRssi: -70,
+    nearRssi: Rssi.AT_CAR,
     // 【2026-10-23 07:27】-85 太保守：车边实测会抖到 -81~-85，容易误判成"走远了"而断开，
     // 而一断开就会被车端判成离开、重新上锁。放宽到 -92，并多等几拍。
     // 【2026-10-23 21:3x 历史日志实证】站在车边 2~3 米时读数常年 -81~-88，
@@ -64,7 +66,7 @@ export function defaultConfig(): AutoUnlockConfig {
     // 【2026-10-25 12:0x 用户确认"接近就弹"】
     // 车端靠"信号由弱变强"判断接近，所以连接要更早建立、并保持到走近。
     // 原来的 -88 只能在 8 米内才建连，接近过程太短；放宽到 -95（约 15~20 米）。
-    minConnectRssi: -95,
+    minConnectRssi: Rssi.TH_UNLOCK_DEFAULT,
     // 【2026-10-23 16:0x】原来是 15000：空闲 15s 才扫一次，加上 5s 扫描窗口最坏要等 20s
     // 才发现车 → 走到车门边车还没醒。改成 300ms 连续低功耗扫，省电交给
     // SCAN_MODE_LOW_POWER（系统内部约 500ms/5s 占空），顺带让"蓝牙一直在用"，
@@ -78,9 +80,9 @@ export function defaultConfig(): AutoUnlockConfig {
     // 现在这台车的开门依赖"连续在场"，而 -88/3 拍太紧：
     // 人在车边走动/手机被遮挡就跌到 -89，立刻被我们主动断开 → 车端看到钥匙离开 → 不开门。
     // 回到历史跑通时的口径并再放宽一档（2026-10-23 成功时是 -92/4）：
-    holdRssi: -95,
-    holdTicks: 4,
-    rssiSamples: 3,
+    holdRssi: Rssi.TH_HOLD_DEFAULT,
+    holdTicks: Rssi.TH_TICKS_DEFAULT,
+    rssiSamples: Rssi.TH_SAMPLES_DEFAULT,
     armedPollMs: 4000,
     maxBackoffMs: 60000,
     keywords: ['hozon', 'hozon_key', 'neta', 'heta', '哪吒'],
