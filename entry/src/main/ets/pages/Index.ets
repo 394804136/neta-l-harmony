@@ -576,6 +576,7 @@ struct Index {
   @State uploading: boolean = false;
   /** 【历史优化】上传地址全冷却时的跳过日志节流（离线期间别每分钟刷一条） */
   private lastUploadSkipLogAt: number = 0;
+  private lastUploadAttemptAt: number = 0;
   /** 【2026-10-24 17:2x】上传状态：显示在按钮下方，不依赖 toast（现场反馈点了没有任何提示） */
   @State uploadMsg: string = '';
   /** 云端车锁/尾门状态定时同步（每 15 秒拉一次车况） */
@@ -1395,7 +1396,7 @@ struct Index {
     setTimeout(() => {
       this.checkNotifyPermission().catch((e: Error) => this.log('[notify] ' + e.message));
     }, 1000);   // 【2026-10-28 10:5x】10 秒 → 1 秒：没授权要早点知道（后台解锁提醒靠它）
-    // 【2026-10-24 17:3x】自动上传 + 失败每 60 秒重试（最多 20 次）。
+    // 【2026-10-24 17:3x】自动上传 + 失败按次数退避重试（永不整天停）。
     // 现场出现「App 在跑但服务端一条请求都没收到」，所以要有持续重试的通道：
     // 手机一旦能连上（换网络/回家），第一次成功的日志会带上之前失败次数。
     setTimeout(() => {
@@ -1430,7 +1431,12 @@ struct Index {
       }
       const last2 = Number(Store.str('lastLogUpload', '0'));
       const tries = Number(Store.str('uploadRetries', '0'));
-      if (this.uploading || tries >= 20) {
+      if (this.uploading) {
+        return;
+      }
+      // 失败退避，不封死：1~5 次每分钟，6~10 次每 5 分钟，11~20 次每 30 分钟，
+      // 20 次以上每 2 小时再试。原来满 20 次当天停手，白天断一次网就整天没日志。
+      if (Date.now() - this.lastUploadAttemptAt < this.uploadBackoffMs(tries)) {
         return;
       }
       if (Date.now() - last2 > 10 * 60 * 1000) {
@@ -1446,6 +1452,7 @@ struct Index {
         // 【2026-11-11】这里原来先把 uploadRetries+1 再上传，成功后又清零 →
         // 每次正常自动上传都会在成功那行带上「之前失败 1 次」，日志里看着像上传一直在失败。
         // 计数只该记真失败：+1 挪到 uploadDebugLogs() 三次都失败的分支里。
+        this.lastUploadAttemptAt = Date.now();
         this.log('[upload] 自动上传触发（上次成功: '
           + (last2 === 0 ? '从未' : Math.round((Date.now() - last2) / 60000) + ' 分钟前')
           + '，今日已失败 ' + tries + ' 次）');
@@ -10187,6 +10194,21 @@ struct Index {
   }
 
   /** @param manual true = 用户手动点按钮（才弹窗提醒）；false = 自动上传（静默） */
+  /** 自动上传失败的退避间隔：失败次数越多间隔越长，但永远不整天停。 */
+  private uploadBackoffMs(tries: number): number {
+    if (tries <= 5) {
+      return 60 * 1000;
+    }
+    if (tries <= 10) {
+      return 5 * 60 * 1000;
+    }
+    if (tries <= 20) {
+      return 30 * 60 * 1000;
+    }
+    return 2 * 60 * 60 * 1000;
+  }
+
+  /** @param manual true = 用户手动点按钮（才弹窗提醒）；false = 自动上传（静默） */
   private async uploadDebugLogs(manual: boolean = false): Promise<void> {
       // 【2026-10-24 17:2x】现场反馈「点了没成功也没失败提示」。现在：
       //   ① 点一下立刻在页面上显示状态（不靠 toast）② 每步都写日志 ③ 失败自动重试 3 次
@@ -10279,7 +10301,7 @@ struct Index {
         if (manual) {
           this.showUploadResult(false, '已试 3 次都失败：' + lastErr);
         } else {
-          // 只有这一轮 3 次真失败才记一次，用于「之前失败 N 次」和当日 20 次上限
+          // 只有这一轮 3 次真失败才记一次，用于「之前失败 N 次」和失败退避
           const fails = Number(Store.str('uploadRetries', '0')) + 1;
           Store.setStr('uploadRetries', String(fails));
           this.log('[upload] 自动上传失败（静默）：' + lastErr + '（今日第 ' + fails + ' 次）');
