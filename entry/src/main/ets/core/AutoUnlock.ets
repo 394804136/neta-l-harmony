@@ -105,6 +105,10 @@ export class AutoUnlockEngine {
   private lastEvent: string = '';
   private since: number = 0;
   private timer: number = -1;
+  /** 下一次该跑的截止时刻；后台 setTimeout 会被系统延后，靠 1 秒心跳补跑 */
+  private dueAt: number = 0;
+  private hbTimer: number = -1;
+  private hbLogAt: number = 0;
   private lowTicks: number = 0;
   /** 上一次是否在车边（只在翻转时打点） */
   private wasNear: boolean = false;
@@ -323,6 +327,7 @@ export class AutoUnlockEngine {
     this.devKey = devKey;
     this.sessionCfg = cfg;
     this.running = true;
+    this.startHeartbeat();
     // 重新开启：把开关关闭前的扫描状态恢复回来（不擅自改已验证的静默节奏）
     this.keepScanOn = this.keepScanOnSaved;
     this.sink('log', '[scan] 恢复扫描（开关已开启，keepScan=' + (this.keepScanOn ? 'on' : 'off') + '）');
@@ -383,6 +388,10 @@ export class AutoUnlockEngine {
     }
     this.sink('log', '[scan] 已暂停全部扫描与广播（开关关闭）');
     this.clearTimer();
+    if (this.hbTimer >= 0) {
+      clearInterval(this.hbTimer);
+      this.hbTimer = -1;
+    }
     if (this.session !== null) {
       this.session.disconnect();
       this.session = null;
@@ -410,6 +419,7 @@ export class AutoUnlockEngine {
       clearTimeout(this.timer);
       this.timer = -1;
     }
+    this.dueAt = 0;
   }
 
   /** 停车页打开时轮间隔不超过 2.5 秒（dBm 要实时；同一个扫描器，不额外开一路） */
@@ -426,10 +436,49 @@ export class AutoUnlockEngine {
     // 就是被 TICK_MIN_MS 夹住的）。冷启动阶段一秒都关键，先连着扫。
     const floor = this.coldRounds <= 3 ? 120 : TICK_MIN_MS;
     const wait = ms < floor ? floor : ms;
+    this.dueAt = Date.now() + wait;
     this.timer = setTimeout(() => {
       this.timer = -1;
+      if (!this.running) {
+        return;
+      }
+      if (this.tickBusy) {
+        return;   // 上一拍还没跑完：保留 dueAt，心跳或下一拍补跑
+      }
+      this.dueAt = 0;
       this.tick();
     }, wait) as number;
+  }
+
+  /**
+   * 1 秒心跳：息屏后台时系统会把 setTimeout 延后（实测 16 秒拖到 29 秒、60 秒拖到 123~182 秒），
+   * 主循环就停在那条被拖住的定时器上，直到有外部事件（定位/亮屏）来踢。
+   * 这里到点检查 dueAt，迟到超过 1 秒就补跑一次 tick。
+   */
+  private startHeartbeat(): void {
+    if (this.hbTimer >= 0) {
+      return;
+    }
+    this.hbTimer = setInterval(() => {
+      this.heartbeat();
+    }, 1000) as number;
+  }
+
+  private heartbeat(): void {
+    if (!this.running || this.tickBusy || this.dueAt === 0) {
+      return;
+    }
+    const now = Date.now();
+    const late = now - this.dueAt;
+    if (late < 1000) {
+      return;
+    }
+    if (now - this.hbLogAt > 60000) {
+      this.hbLogAt = now;
+      this.sink('log', '[hb] 定时器迟到 ' + late + 'ms → 心跳补跑');
+    }
+    this.clearTimer();
+    this.tick();
   }
 
   private setState(s: UnlockState, msg: string): void {
@@ -2272,7 +2321,7 @@ export class AutoUnlockEngine {
       // 【2026-10-25 13:1x】超时多半是"链路已建立但握手应答慢"：这时立刻重连
       // 只会让车端看到反复掐链（2900099/2901003）。给 3 秒喘息再重试。
       const m2 = (e as Error).message;
-      this.schedule(m2.indexOf('超时') >= 0 ? 3000 : TICK_MIN_MS);
+      this.schedule(this.walking ? this.gap(250) : (m2.indexOf('超时') >= 0 ? 3000 : TICK_MIN_MS));
     } finally {
       this.abortDirect = null;
       this.linkBusy = false;
@@ -2424,6 +2473,15 @@ export class AutoUnlockEngine {
         return;
       }
       this.challengeRetry = 0;
+      // 走动中连接失败不退避：失败多半是还远/信号弱，4/8/16 秒退避会把整段接近过程睡掉
+      // （12-26 16:11:46 人走到门口，16 秒退避被系统拖到 29 秒，到门前才开始从零建链）。
+      // 直接回全速扫描；弱信号不重复试连仍由扫描路径的「1 分钟内不重复试连」把关。
+      if (this.walking) {
+        this.attempt = 0;
+        this.setState('scanning', '走动中连接失败 → 立刻回扫描');
+        this.schedule(this.gap(250));
+        return;
+      }
       this.attempt++;
       const wait = backoffMs(this.attempt, this.cfg.maxBackoffMs);
       this.setState('backoff', '退避 ' + Math.round(wait / 1000) + 's 后重试(第 ' + this.attempt + ' 次)');

@@ -625,8 +625,10 @@ struct Index {
   private tierSince: number = 0;
   private tierDownCount: number = 0;
   private atCarSeen: boolean = false;
-  /** 【b6074】移动触发采样的节流（一分钟一次） */
+  /** 【b6074】移动触发采样的节流（走动中每 10 秒重采一次） */
   private lastMoveKick: number = 0;
+  /** 走动期间的定位+扫描重采定时器（停步即清） */
+  private moveLoopTimer: number = -1;
   /** 【提示音】上一次的充电状态（只在跳变时发有声音的通知） */
   /** 已提示过的充电状态（持久化）：进程被系统杀掉重启时，不能因为内存初值为 false
    *  就把"充电中"再当成一次"充电开始"重新响一遍（用户反馈"充电通知抽风"就是这个）。 */
@@ -1883,6 +1885,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.flushCarOffline();
+    this.stopMoveLoop();
     // 【降噪】1 秒的界面计时器原来没清（小泄漏）
     if (this.srcTickTimer >= 0) {
       clearInterval(this.srcTickTimer);
@@ -9218,17 +9221,42 @@ struct Index {
       // 【b6074】原来一动就升 approach（人远也升），250 米外在家走动照样高频扫，白耗电。
       // 现在只做一次采样：立刻定位算距离 + 踢一轮扫描，扫到车才升全速。
       this.kickMoveScan().catch((e: Error) => this.log('[tier] 移动采样异常: ' + e.message));
+      this.armMoveLoop();
+    } else {
+      this.stopMoveLoop();
     }
     this.updateScanTier(this.tierDist, Date.now());
   }
 
+  /** 走动期间每 10 秒重采一次「定位 + 踢扫描」，直到停步（不再只在起步那一下做一次） */
+  private armMoveLoop(): void {
+    if (this.moveLoopTimer >= 0) {
+      return;
+    }
+    this.moveLoopTimer = setTimeout(() => {
+      this.moveLoopTimer = -1;
+      if (this.motion === null || !this.motion.isWalking()) {
+        return;
+      }
+      this.kickMoveScan().catch((e: Error) => this.log('[tier] 移动采样异常: ' + e.message));
+      this.armMoveLoop();
+    }, 10000) as number;
+  }
+
+  private stopMoveLoop(): void {
+    if (this.moveLoopTimer >= 0) {
+      clearTimeout(this.moveLoopTimer);
+      this.moveLoopTimer = -1;
+    }
+  }
+
   /**
    * 【b6074】检测到移动 → 立刻取一次定位（换算距车距离）+ 触发一轮扫描。
-   * 一分钟最多一次；结果走 onSelfLocation，档位按「距离够近 / 扫到车」升，否则保持低功耗。
+   * 走动期间每 10 秒重来一次；结果走 onSelfLocation，档位按「距离够近 / 扫到车」升，否则保持低功耗。
    */
   private async kickMoveScan(): Promise<void> {
     const now = Date.now();
-    if (now - this.lastMoveKick < 60000) {
+    if (now - this.lastMoveKick < 10000) {
       return;
     }
     this.lastMoveKick = now;
