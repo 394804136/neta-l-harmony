@@ -12536,7 +12536,9 @@ struct Index {
             .fontSize(Theme.fsTitle)
             .fontWeight(FontWeight.Bold)
             .fontColor(Theme.text1)
-          Text((this.userName.length > 0 ? ('已登录 · ' + this.phone) : '未登录') + (this.curVerName.length > 0 ? ('  ·  ' + this.curVerName) : ''))
+          Text((this.userName.length > 0 ? ('已登录 · ' + this.phone) : '未登录')
+            + (this.curVerCode > 0 ? ('  ·  b' + String(this.curVerCode))
+              : (this.curVerName.length > 0 ? ('  ·  ' + this.curVerName) : '')))
             .fontSize(Theme.fsSub)
             .fontColor(Theme.text3)
         }
