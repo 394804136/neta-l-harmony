@@ -31,6 +31,8 @@ export interface CarTruth {
   chgKw: number;
   /** 车端明确说在充电（/car/status charge.charging） */
   chgOn: boolean;
+  /** 电量百分比（/car/status soc，车机 WS 实时值；-1 = 没读到） */
+  soc: number;
   /** 【b6065】车端充电状态码（charge.state）：1 慢充 / 2 快充 / 4 边充边加热；-1=没读到 */
   chgState: number;
   /** 【b6065】枪位是否是「明确的布尔值」——gun=-1 表示未知，不能当「没插枪」 */
@@ -114,7 +116,7 @@ export async function fetchCarTruth(waitSec: number = 0): Promise<CarTruth> {
   const empty: CarTruth = {
     ok: false, reason: '', doorsOpen: -1, trunk: -1, hood: -1, windows: [], lockText: '',
     alarmText: '', hazard: -1, chgText: '', chgGun: false, chgKw: -1,
-    chgOn: false, chgState: -1, gunKnown: false, chgAcRemain: -1, chgDcRemain: -1, tires: [],
+    chgOn: false, chgState: -1, soc: -1, gunKnown: false, chgAcRemain: -1, chgDcRemain: -1, tires: [],
     insideTemp: -1, outsideTemp: -1, rain: -1, odo: -1, gear: -1, parkTs: 0, parkLocTs: 0, hvVolt: -1, seatText: '',
     sunroofClosed: -1,
     hvacPower: -1, hvacAc: -1, hvacAuto: -1, hvacCycleText: '', hvacBlower: -1, hvacTempL: -1, chgVoltV: -1, chgAmpA: -1,
@@ -178,6 +180,7 @@ export async function fetchCarTruth(waitSec: number = 0): Promise<CarTruth> {
         chgGun: chg['gun'] === true,
         chgKw: n(chg, 'powerKw'),
         chgOn: chg['charging'] === true,
+        soc: n(root, 'soc'),
         chgState: n(chg, 'state'),
         gunKnown: (chg['gun'] === true) || (chg['gun'] === false),
         chgAcRemain: n(chg, 'acRemain'),

@@ -6575,6 +6575,14 @@ struct Index {
       }
       this.ctFail = 0;
       this.ct = t;
+      // 【b6166】电量：车机真值（/car/status soc）2 秒一条，比云端 60 秒新，直接用它；
+      //   真值不新鲜（车机离线，ageMs 大）就跳过，保留云端/蓝牙的值，别拿旧数盖回去。
+      if (t.soc >= 0 && (Date.now() - t.at) < 60000) {
+        const socNow = Math.round(t.soc);
+        if (socNow !== this.socPct) {
+          this.socPct = socNow;
+        }
+      }
       // 【b6099】车机挡位 D/R → P → NAS 记 parkTs → 这里立刻上报一次停车位置。
       //   以前这里是 flushPending（只在补之前失败的那一条），停车瞬间的新坐标根本不取；
       //   现在现取一次，车位就是挂 P 那一刻的地方。顺手压掉「断链」那条的去重窗口，
@@ -11500,7 +11508,8 @@ struct Index {
           if (!isNaN(socNum) && this.socPct !== socNum) {
             this.log('[src] 云端电量 ' + socNum + '% 与蓝牙 ' + this.socPct + '% 不同 → 以蓝牙为准');
           }
-        } else {
+        } else if (!(this.ct !== null && this.ct.ok && this.ct.soc >= 0 && (Date.now() - this.ct.at) < 60000)) {
+          // 车机真值（2 秒一条）正刷着实时电量时，不让 60 秒的云端旧值盖它
           this.socPct = isNaN(socNum) ? -1 : socNum;
         }
         const milNum = Number(mil);
@@ -12527,7 +12536,7 @@ struct Index {
             .fontSize(Theme.fsTitle)
             .fontWeight(FontWeight.Bold)
             .fontColor(Theme.text1)
-          Text((this.userName.length > 0 ? ('已登录 · ' + this.phone) : '未登录') + '  ·  b6113')
+          Text((this.userName.length > 0 ? ('已登录 · ' + this.phone) : '未登录') + (this.curVerName.length > 0 ? ('  ·  ' + this.curVerName) : ''))
             .fontSize(Theme.fsSub)
             .fontColor(Theme.text3)
         }
@@ -13747,6 +13756,19 @@ struct Index {
                 .width('100%')
                 .height(250)
                 .objectFit(ImageFit.Contain)
+              // 【b6166】车模型正中显示实时电量（车机真值 2 秒一刷；拿不到时显示云端/蓝牙值）
+              if (this.socPct >= 0) {
+                Column({ space: 0 }) {
+                  Text(Math.round(this.socPct) + '%')
+                    .fontSize(30)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.chargingOn ? Theme.ok : Theme.text1)
+                    .animation({ duration: 220, curve: Curve.EaseOut })
+                  Text('电量')
+                    .fontSize(Theme.fsTag)
+                    .fontColor(Theme.text3)
+                }
+              }
             }
             .layoutWeight(1)
             .height(250)
