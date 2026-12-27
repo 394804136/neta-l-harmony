@@ -31,7 +31,7 @@ export interface CarTruth {
   chgKw: number;
   /** 车端明确说在充电（/car/status charge.charging） */
   chgOn: boolean;
-  /** 【b6065】车端充电状态码（charge.state）：1=充电中；-1=没读到 */
+  /** 【b6065】车端充电状态码（charge.state）：1 慢充 / 2 快充 / 4 边充边加热；-1=没读到 */
   chgState: number;
   /** 【b6065】枪位是否是「明确的布尔值」——gun=-1 表示未知，不能当「没插枪」 */
   gunKnown: boolean;
@@ -157,6 +157,12 @@ export async function fetchCarTruth(waitSec: number = 0): Promise<CarTruth> {
       const seatText = (seatL < 0 && seatR < 0) ? ''
         : ('主驾' + (seatL > 0 ? '有人' : '无人') + ' · 副驾' + (seatR > 0 ? '有人' : '无人')
           + (buckleL === 0 ? ' · 主驾未系带' : ''));
+      // 【b6162】at 取「真值自己的读数时间」：NAS 的 ageMs 就是车端真值多久没刷新过。
+      // 车机下电后 /car/status 照样回 ok:true（payload 是几小时前的旧值），
+      // at 用 Date.now() 会让卡片一直标「· 车机」、车况页写「车机 0 秒前」。
+      // ageMs 缺失（n() 给 -1）才退回本地时钟。
+      const ageMs = n(root, 'ageMs');
+      const truthAtMs = ageMs >= 0 ? Math.max(0, Date.now() - ageMs) : Date.now();
       return {
         ok: true,
         reason: '',
@@ -201,7 +207,7 @@ export async function fetchCarTruth(waitSec: number = 0): Promise<CarTruth> {
         seatHeat: arrOf(cli, 'seatHeat'),
         seatVent: arrOf(cli, 'seatVent'),
         bms: obj(root, 'bms'),
-        at: Date.now()
+        at: truthAtMs
       };
     } catch (e) {
       lastErr = (e as Error).message;

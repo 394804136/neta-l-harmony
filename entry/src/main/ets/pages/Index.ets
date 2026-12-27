@@ -5541,6 +5541,11 @@ struct Index {
     const t = sp > 0 ? v.substring(0, sp) : v;
     return t.replace('%', '');
   }
+  /** 车端 HZ_CHARGE_STATE：1 慢充 / 2 快充 / 4 边充边加热 都算在充电（3 加热、5 保温不算） */
+  private chgStateOn(st: number): boolean {
+    return st === 1 || st === 2 || st === 4;
+  }
+
   /**
    * 【2026-11-15 19:0x 用户实测：开空调后显示「充电中 0.45kW」】
    * 车机在线且明确说充电枪没插 → 不可能在充电。空调吃电时车端
@@ -5565,7 +5570,7 @@ struct Index {
     //   state=1（充电中）但 charging=false、gun 未知。旧逻辑把 gun=false 当「没插枪」，
     //   于是每 20 秒「未充电 → 清空」一次，蓝牙那边又说充电中 → 开始/结束提示音来回响。
     //   规则：state=1 或 gun 未知（-1）都不许拿枪位否决充电。
-    if (c.chgState === 1) {
+    if (this.chgStateOn(c.chgState)) {
       return false;
     }
     if (!c.gunKnown) {
@@ -6673,7 +6678,7 @@ struct Index {
         this.chgRemainAt = Date.now();
         this.chgRemainSrc = 'car';
       }
-    } else if (!t.chgGun && t.gunKnown && t.chgState !== 1 && t.chgAcRemain <= 0 && t.chgDcRemain <= 0) {
+    } else if (!t.chgGun && t.gunKnown && !this.chgStateOn(t.chgState) && t.chgAcRemain <= 0 && t.chgDcRemain <= 0) {
       // 车机明确：没插枪、没剩余时长 → 不是充电状态
       if (this.chargingOn) {
         this.log('[chg] 车机真值：未充电 → 清空充电显示');
