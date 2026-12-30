@@ -22,6 +22,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import io.github.netamade.aidl.vehicledata.IVehicleDataService;
+import io.github.netamade.aidl.vehicledata.IVehiclePropertyCallback;
+import io.github.netamade.aidl.vehicledata.IVehiclePropertyService;
+import io.github.netamade.aidl.vehicledata.VehiclePropertyConfig;
+import io.github.netamade.aidl.vehicledata.VehiclePropertyResult;
+import io.github.netamade.aidl.vehicledata.VehiclePropertySubscription;
+import io.github.netamade.aidl.vehicledata.VehiclePropertyValue;
+
 /**
  * 车端数据桥核心（只读）
  *
@@ -70,6 +78,18 @@ public final class VdsCore {
     static volatile long vhalOkAt = 0;
     static volatile String vhalErr = "";
     private static volatile Object propMgrObj = null;
+
+    // 【2026-12-31】锁态/充电状态改走美式 SDK 的通用属性订阅（IVehiclePropertyService）
+    //   0x21400550 中控锁状态：1=闭锁 0=解锁；0x21400618 充电状态：HZ_CHARGE_STATE
+    private static final int PROP_CENTER_LOCK_ON = 0x21400550;
+    private static final int PROP_CHARGE_STATE = 0x21400618;
+    static volatile int sdkLock = -1;        // 1 闭锁 2 解锁 -1 未就绪
+    static volatile long sdkLockAt = 0;
+    static volatile int sdkChg = -1;         // HZ_CHARGE_STATE 原始值
+    static volatile long sdkChgAt = 0;
+    static volatile String sdkErr = "";
+    static volatile boolean sdkSubscribed = false;
+    private static IVehiclePropertyService propSvc = null;
 
     private static synchronized Object propMgr() {
         if (propMgrObj != null) return propMgrObj;
@@ -167,12 +187,14 @@ public final class VdsCore {
                             log("binder 断了（美式重启？），5 秒后重试");
                             binder = null;
                             bound = false;
+                            sdkDrop("binder 断");
                             scheduleRebind();
                         }
                     }, 0);
                 } catch (Throwable e) {
                     log("linkToDeath 失败 " + e);
                 }
+                startSdk(b);
                 startPolling();
             }
 
@@ -182,6 +204,7 @@ public final class VdsCore {
                 binder = null;
                 bound = false;
                 binding = false;
+                sdkDrop("服务断开");
             }
         };
         boolean ok;
@@ -241,7 +264,6 @@ public final class VdsCore {
         poller = Executors.newSingleThreadScheduledExecutor();
         poller.scheduleWithFixedDelay(new Runnable() {
             public void run() {
-                readVhalLock();
                 pollOnce();
             }
         }, 0, 200, TimeUnit.MILLISECONDS);
@@ -279,6 +301,88 @@ public final class VdsCore {
             d.recycle();
             r.recycle();
         }
+    }
+
+    /** 【2026-12-31】订阅 SDK 通用属性（只读）：锁态 + 充电状态 */
+    private static void startSdk(IBinder b) {
+        try {
+            IVehicleDataService s = IVehicleDataService.Stub.asInterface(b);
+            IVehiclePropertyService ps = s.getPropertyService();
+            if (ps == null) {
+                sdkErr = "getPropertyService=null";
+                log("SDK 订阅不可用: " + sdkErr);
+                return;
+            }
+            propSvc = ps;
+            int pv = ps.getProtocolVersion();
+            IVehiclePropertyCallback cb = new IVehiclePropertyCallback.Stub() {
+                @Override
+                public void onResult(VehiclePropertyResult res) {
+                    if (res != null && res.resultCode != IVehiclePropertyService.RESULT_SUCCESS) {
+                        sdkErr = "subscribe code=" + res.resultCode + " " + res.message;
+                        log("SDK 订阅失败: " + sdkErr);
+                    }
+                }
+
+                @Override
+                public void onPropertyConfigs(long requestId, VehiclePropertyConfig[] configs, boolean complete) {
+                }
+
+                @Override
+                public void onPropertyChanged(VehiclePropertyValue v) {
+                    if (v == null) return;
+                    long now = System.currentTimeMillis();
+                    if (v.propId == PROP_CENTER_LOCK_ON && v.int32Values != null && v.int32Values.length > 0) {
+                        int nv = v.int32Values[0] == 1 ? 1 : 2;
+                        if (nv != sdkLock) log("SDK 中控锁 → " + nv);
+                        sdkLock = nv;
+                        sdkLockAt = now;
+                    } else if (v.propId == PROP_CHARGE_STATE && v.int32Values != null && v.int32Values.length > 0) {
+                        int nv = v.int32Values[0];
+                        if (nv != sdkChg) log("SDK 充电状态 → " + nv);
+                        sdkChg = nv;
+                        sdkChgAt = now;
+                    }
+                }
+
+                @Override
+                public void onSubscriptionStateChanged(int propId, int areaId, int resultCode) {
+                    boolean ok = resultCode == IVehiclePropertyService.RESULT_SUCCESS;
+                    log("SDK 订阅状态 prop=0x" + Integer.toHexString(propId) + " area=" + areaId
+                            + " code=" + resultCode);
+                    if (!ok) {
+                        sdkErr = "subState code=" + resultCode + " prop=0x" + Integer.toHexString(propId);
+                        if (propId == PROP_CENTER_LOCK_ON) sdkLock = -1;
+                        if (propId == PROP_CHARGE_STATE) sdkChg = -1;
+                    } else if (propId == PROP_CENTER_LOCK_ON) {
+                        sdkSubscribed = true;
+                    }
+                }
+            };
+            VehiclePropertySubscription[] opts = new VehiclePropertySubscription[2];
+            opts[0] = new VehiclePropertySubscription();
+            opts[0].propId = PROP_CENTER_LOCK_ON;
+            opts[0].areaId = 0;
+            opts[0].sampleRate = 0f;
+            opts[1] = new VehiclePropertySubscription();
+            opts[1].propId = PROP_CHARGE_STATE;
+            opts[1].areaId = 0;
+            opts[1].sampleRate = 0f;
+            ps.subscribe(1L, opts, cb);
+            log("SDK 订阅已提交 pv=" + pv + " 锁+充电");
+        } catch (Throwable e) {
+            propSvc = null;
+            sdkErr = e.getClass().getSimpleName() + ":" + e.getMessage();
+            log("SDK 订阅异常: " + sdkErr);
+        }
+    }
+
+    private static void sdkDrop(String why) {
+        sdkLock = -1;
+        sdkChg = -1;
+        sdkSubscribed = false;
+        propSvc = null;
+        sdkErr = why;
     }
 
     private static void parse(byte[] raw) {
@@ -338,14 +442,16 @@ public final class VdsCore {
                                 body = "{\"ok\":" + ok + "," + DriveUploader.status() + "}";
                             } else if (path.startsWith("/state")) {
                                 long now = System.currentTimeMillis();
-                                int effLock = vhalLock > 0 ? vhalLock : lockState;
-                                body = "{\"ok\":" + (lastOkAt > 0 || vhalLock > 0)
+                                int effLock = sdkLock > 0 ? sdkLock : lockState;
+                                body = "{\"ok\":" + (lastOkAt > 0 || sdkLock > 0)
                                         + ",\"locked\":" + effLock
                                         + ",\"mmLock\":" + lockState
-                                        + ",\"vhalLock\":" + vhalLock
-                                        + ",\"lockSrc\":\"" + (vhalLock > 0 ? "vhal" : "mm") + "\""
-                                        + ",\"vhalAgeMs\":" + (vhalOkAt == 0 ? -1 : now - vhalOkAt)
-                                        + ",\"vhalErr\":\"" + vhalErr.replace("\"", "'") + "\""
+                                        + ",\"sdkLock\":" + sdkLock
+                                        + ",\"sdkLockAgeMs\":" + (sdkLockAt == 0 ? -1 : now - sdkLockAt)
+                                        + ",\"sdkChg\":" + sdkChg
+                                        + ",\"sdkChgAgeMs\":" + (sdkChgAt == 0 ? -1 : now - sdkChgAt)
+                                        + ",\"lockSrc\":\"" + (sdkLock > 0 ? "sdk" : "mm") + "\""
+                                        + ",\"sdkErr\":\"" + sdkErr.replace("\"", "'") + "\""
                                         + ",\"power\":" + powerState
                                         + ",\"aux\":" + auxState
                                         + ",\"snapshotTs\":" + snapshotTs

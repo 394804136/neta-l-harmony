@@ -37,6 +37,22 @@ curl -s http://127.0.0.1:26001/state
 
 `BootReceiver` 监听开机广播自启；`VdsService` 是 `foregroundServiceType=dataSync` 的前台服务，`stopWithTask=false`。
 
+## 锁态/充电：走官方 SDK 的通用属性订阅（2026-12 起）
+
+美式 5.3.8-REL 起带 `IVehiclePropertyService`（`VehicleDataSharingService.getPropertyService()`，协议 1）。
+`VdsCore.startSdk()` 绑定后订阅 2 个只读属性（`sampleRate=0`，ON_CHANGE 推送）：
+
+```
+0x21400550  中控锁状态  1=闭锁 0=解锁   → sdkLock（1/2）
+0x21400618  充电状态    HZ_CHARGE_STATE → sdkChg（原始枚举）
+```
+
+`/state` 里 `lockSrc` 变为 `sdk`（SDK 订阅优先，旧快照 `mmLock` 仍保留兜底），另输出
+`sdkLock/sdkLockAgeMs/sdkChg/sdkChgAgeMs/sdkErr`。订阅失败/断线自动退回旧快照并写 `sdkErr`。
+
+依赖 `libs/netamade-vehicle-data-sdk-v1.jar`（官方 SDK，Apache-2.0，接口 `io.github.netamade.aidl.vehicledata`）。
+`ProbeSdk` 是同一套接口的只读探测：拉全量属性配置（本车 802 条）并试读几条，结果写 `sdk-configs.tsv`。
+
 ## 目录
 
 | 文件 | 作用 |
@@ -46,6 +62,8 @@ curl -s http://127.0.0.1:26001/state
 | `VdsActivity.java` / `BootReceiver.java` | 透明入口、开机自启 |
 | `DriveUploader.java` | 行驶中把位置上报到 `/phoneloc`（内网优先、失败换公网） |
 | `ProbeMatrix/Props/Sub/6/Car/Sweep.java` | 探测用：矩阵/单属性/子类型/6 组/直读 VHAL/全量扫描 |
+| `ProbeSdk.java` | 探测用：SDK 通用属性接口（配置清单 + 只读 + 订阅） |
+| `libs/netamade-vehicle-data-sdk-v1.jar` | 美式官方车辆数据 SDK（Apache-2.0） |
 
 `ProbeCar` 那次试验的结论值得记下来：**普通 uid 用反射调 `android.car.Car`/`CarPropertyManager` 读不到私有属性**（`CapBnd=0`，没有 vendor 权限），所以这条路只能走 AIDL 借道，不能自己直读。
 
@@ -62,5 +80,5 @@ curl -s http://127.0.0.1:26001/state
 
 - 只对 `io.github.netamade` 这一个 App 的私有 AIDL 有效；它升级可能改描述符、改字段偏移，届时手动对齐
 - 美式不推流，只能轮询；0.5 秒能跟上锁态变化，但比 `carpd` 的 200ms 慢
-- 只有锁态、电源、过渡位三个语义字段，别指望从这里拿电量/胎压
+- 旧快照只有锁态、电源、过渡位三个语义字段；SDK 订阅补了充电状态，更多属性用 `readProperty` 按需取（2026-12 实测本车开放 802 条）
 - 依赖 `usesCleartextTraffic` 与明文 `:26001`，只在车机本机/内网用，别暴露到公网

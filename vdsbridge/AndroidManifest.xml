@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.netal.vdsbridge"
-    android:versionCode="5"
-    android:versionName="0.2">
+    android:versionCode="6"
+    android:versionName="0.3">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30" />
 
@@ -60,6 +60,12 @@
 
         <activity
             android:name=".ProbeCar"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" />
+
+        <activity
+            android:name=".ProbeSdk"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true" />

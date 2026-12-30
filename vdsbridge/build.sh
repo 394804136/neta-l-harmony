@@ -15,17 +15,18 @@ rm -rf $OUT && mkdir -p $OUT/classes $OUT/dex
 
 echo "① aapt2 链接（无资源，只要 manifest）"
 $BT/aapt2 link -o $OUT/base.apk -I $PLAT --manifest AndroidManifest.xml \
-  --min-sdk-version 26 --target-sdk-version 30 --version-code 5 --version-name 0.2
+  --min-sdk-version 26 --target-sdk-version 30 --version-code 6 --version-name 0.3
 
 echo "② javac"
 find src -name "*.java" > $OUT/sources.txt
-javac -source 8 -target 8 -nowarn -encoding UTF-8 -classpath $PLAT \
+SDKJAR="libs/netamade-vehicle-data-sdk-v1.jar"
+javac -source 8 -target 8 -nowarn -encoding UTF-8 -classpath "$PLAT:$SDKJAR" \
   -d $OUT/classes @$OUT/sources.txt 2>&1 | grep -v "bootstrap class path" || true
 [ -f $OUT/classes/com/netal/vdsbridge/VdsCore.class ] || { echo "✗ javac 失败"; exit 1; }
 echo "   class 文件数 $(find $OUT/classes -name '*.class' | wc -l)"
 
 echo "③ d8 → classes.dex"
-$BT/d8 --release --min-api 26 --lib $PLAT --output $OUT/dex $(find $OUT/classes -name "*.class")
+$BT/d8 --release --min-api 26 --lib $PLAT --output $OUT/dex $(find $OUT/classes -name "*.class") "$SDKJAR"
 
 echo "④ 组装 + 签名"
 cp $OUT/base.apk $OUT/app-unsigned.apk
