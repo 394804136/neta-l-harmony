@@ -842,6 +842,9 @@ struct Index {
   private feed: LiveFeed | null = null;
   private feedAliveAt: number = 0;
   private lastFeedPull: number = 0;
+  /** 【b6167】推送节流窗口内来的再推：记 pending，窗口到点补拉一次（以前直接 return 丢事件） */
+  private feedPullPending: boolean = false;
+  private feedPullTimer: number = -1;
   /** 前台强制推卡的节流（15 秒；卡片在 App 前台时不可见，系统只记录不渲染） */
   private lastFgFormAt: number = 0;
   /** 充电状态"候选翻转"（等 15 秒稳定才认）：防止提示音反复响 */
@@ -1651,7 +1654,13 @@ struct Index {
       this.refreshChgTruth();
       this.crossCheckAc();
       if (!this.feedHealthy()) {
-        this.refreshCarTruth();
+        // 【b6167】公网 ws 在这次手机上连不上（wss 报 code=200）→ 走 HTTP 长轮询：挂 15 秒等变化，
+        //   变了立刻返回，比 2 秒一轮快也更省流量。连续失败 3 次就退回原来的普通轮询。
+        if (this.ctFail >= 3) {
+          this.refreshCarTruth();
+        } else {
+          this.refreshCarTruth(false, 15);
+        }
       }
       // 【卡片实时推送】内容一变立刻推；没变就什么都不做（定时兜底仍由 formTimer 负责）
       // 【2026-11-20 23:0x 用户反馈「App 在前台卡片迟迟不刷新」】
@@ -1922,6 +1931,7 @@ struct Index {
     }
     if (this.statusTimer >= 0) {
       clearInterval(this.statusTimer);
+      if (this.feedPullTimer >= 0) { clearTimeout(this.feedPullTimer); this.feedPullTimer = -1; }
       if (this.onlineTimer > 0) { clearInterval(this.onlineTimer); this.onlineTimer = -1; }
       if (this.validTimer > 0) { clearInterval(this.validTimer); this.validTimer = -1; }
       this.statusTimer = -1;
@@ -6305,20 +6315,15 @@ struct Index {
     setInterval(() => {
       this.reportPhoneLink();
     }, 30000);
-    // 【2026-11-21 14:3x 用户给的新入口】cjdt 这条公网域名整端口转到 2999，
-    // 实测 wss 握手成功（/ws 返回 state 快照）→ 优先走它，局域网/组网地址留作备份。
+    // 【2026-11-21 14:3x】cjdt:10845 整端口转到 NAS 2999（服务端 HTTP/1.1 下 101 握手正常）；
+    //   但手机 NetStack 对这条 TLS 端点报 code=200（非 101）——公网 ws 实际连不上，
+    //   出门在外由 statusTimer 里的 HTTP 长轮询 /car/status?wait=15 兜底，家里走 LAN 2998。
     f.start(['wss://neta.example.com:10845/ws', 'ws://10.0.0.1:2998/', 'ws://192.168.1.10:2998/'],
       (groups: string) => {
-        // 变化到了：立刻拉一次快照（比等下一个轮询点快）。
-        // 推送本身只有 51 字节（轻量通知），这里再限一下节奏：2 秒内最多拉一次，
-        // 避免车机状态高频变（充电中 SOC/功率每几秒一动）时把流量又吃回去。
+        // 变化到了：立刻拉一次快照（比等下一个轮询点快）
+        // 【b6167】节流窗口内的推送改成排队补拉，不再丢事件（解锁后 1 秒开门这种情况以前会漏）
         this.feedAliveAt = Date.now();
-        if (Date.now() - this.lastFeedPull < 2000) {
-          return;
-        }
-        this.lastFeedPull = Date.now();
-        this.refreshLockTruth();
-        this.refreshCarTruth().catch((e: Error) => this.log('[feed] ' + e.message));
+        this.onFeedState();
       },
       () => {
         this.feedAliveAt = Date.now();
@@ -6363,6 +6368,41 @@ struct Index {
   /** 推送通道是否可用（30 秒内有消息）。可用时轮询降频，不可用就保持原节奏 */
   private feedHealthy(): boolean {
     return this.feedAliveAt > 0 && Date.now() - this.feedAliveAt < 30000;
+  }
+
+  /** 【b6167】收到推送：2 秒节流（省流量），窗口内的合并成一次补拉，保证不丢 */
+  private onFeedState(): void {
+    const now = Date.now();
+    if (now - this.lastFeedPull >= 2000) {
+      this.doFeedPull();
+      return;
+    }
+    this.feedPullPending = true;
+    this.armFeedPull();
+  }
+
+  private doFeedPull(): void {
+    this.feedPullPending = false;
+    if (this.feedPullTimer >= 0) {
+      clearTimeout(this.feedPullTimer);
+      this.feedPullTimer = -1;
+    }
+    this.lastFeedPull = Date.now();
+    this.refreshLockTruth();
+    this.refreshCarTruth(true).catch((e: Error) => this.log('[feed] ' + e.message));
+  }
+
+  private armFeedPull(): void {
+    if (this.feedPullTimer >= 0) {
+      return;
+    }
+    const wait = Math.max(200, 2000 - (Date.now() - this.lastFeedPull));
+    this.feedPullTimer = setTimeout(() => {
+      this.feedPullTimer = -1;
+      if (this.feedPullPending) {
+        this.doFeedPull();
+      }
+    }, wait) as number;
   }
 
   /** 记一次 SOC 样本（每 60 秒最多一条，只留 30 分钟） */
@@ -6541,7 +6581,7 @@ struct Index {
   }
 
   /** 【车端真值 2026-11-15】2 秒拉一次 /car/status；失败 5 次后降到 10 秒一轮 */
-  private async refreshCarTruth(): Promise<void> {
+  private async refreshCarTruth(force: boolean = false, waitSec: number = 0): Promise<void> {
     if (this.ctBusy) {
       return;
     }
@@ -6549,13 +6589,13 @@ struct Index {
     // 既然只能靠 HTTPS 轮询，就按"忙/闲"分档：前台或在充电 2 秒，其余 8 秒。
     const busyNow = this.inForeground || this.chargingOn;
     const gap = this.ctFail >= 5 ? 10000 : (busyNow ? 2000 : 8000);
-    if (Date.now() - this.ctAt < gap) {
+    if (!force && waitSec <= 0 && Date.now() - this.ctAt < gap) {
       return;
     }
     this.ctAt = Date.now();
     this.ctBusy = true;
     try {
-      const t: CarTruth = await fetchCarTruth();
+      const t: CarTruth = await fetchCarTruth(waitSec);
       if (!t.ok) {
         this.ctFail++;
         if (this.ctFail === 1) {
