@@ -12,6 +12,8 @@ export struct CtrlTile {
   @Prop title: string = '';
   @Prop sub: string = '';
   @Prop active: boolean = false;
+  /** 正在等车端确认：图标换转圈，点击不响应 */
+  @Prop pending: boolean = false;
   onTap: () => void = () => {};
 
   private iconRes(): Resource {
@@ -38,9 +40,16 @@ export struct CtrlTile {
 
   build() {
     Column({ space: 4 }) {
-      SymbolGlyph(this.iconRes())
-        .fontSize(22)
-        .fontColor([this.active ? Theme.brand : Theme.text1])
+      if (this.pending) {
+        LoadingProgress()
+          .width(22)
+          .height(22)
+          .color(Theme.brand)
+      } else {
+        SymbolGlyph(this.iconRes())
+          .fontSize(22)
+          .fontColor([this.active ? Theme.brand : Theme.text1])
+      }
       Text(this.title)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
@@ -59,9 +68,12 @@ export struct CtrlTile {
     .padding({ left: 3, right: 3, top: 12, bottom: 10 })
     .backgroundColor(Theme.card2)
     .borderRadius(14)
+    .opacity(this.pending ? 0.85 : 1)
     .hoverEffect(HoverEffect.Auto)
     .onClick(() => {
-      this.onTap();
+      if (!this.pending) {
+        this.onTap();
+      }
     })
   }
 }

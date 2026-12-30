@@ -6,6 +6,8 @@ export struct CabinTile {
   @Prop label: string = '';
   @Prop value: string = '';
   @Prop active: boolean = false;
+  /** 正在等车端确认：状态值换成转圈「等待中…」，点击不响应 */
+  @Prop pending: boolean = false;
   onTap: () => void = () => {};
 
   build() {
@@ -14,12 +16,25 @@ export struct CabinTile {
         .fontSize(Theme.fsSub)
         .fontColor(Theme.text3)
         .maxLines(1)
-      Text(this.value)
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.active ? Theme.ok : Theme.text1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.pending) {
+        Row({ space: 5 }) {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color(Theme.brand)
+          Text('等待中…')
+            .fontSize(15)
+            .fontColor(Theme.text3)
+            .maxLines(1)
+        }
+      } else {
+        Text(this.value)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.active ? Theme.ok : Theme.text1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
     }
     .layoutWeight(1)
     .alignItems(HorizontalAlign.Start)
@@ -28,7 +43,9 @@ export struct CabinTile {
     .borderRadius(14)
     .hoverEffect(HoverEffect.Auto)
     .onClick(() => {
-      this.onTap();
+      if (!this.pending) {
+        this.onTap();
+      }
     })
   }
 }

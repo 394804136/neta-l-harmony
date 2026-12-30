@@ -237,6 +237,8 @@ interface IconParam {
   android: string;
   px: number;
   on: boolean;
+  /** 正在等车端确认：图标换成转圈 */
+  pending?: boolean;
 }
 
 interface RowParam {
@@ -958,6 +960,14 @@ struct Index {
   private v12AtMs: number = 0;
   @State wishOpr: number = -1;
   private wishTimer: number = -1;
+  /**
+   * 远程车控「等待确认」：点下按钮后立刻置上，按钮图标转圈并拒绝再次点击，
+   * 直到车端真值到位（或云端执行回执成功 / 下发失败 / 超时）才撤掉。
+   */
+  @State pendOpr: number = -1;
+  @State pendLabel: string = '';
+  private pendTimer: number = -1;
+  private static readonly PEND_MAX_MS: number = 20000;
   /** 后备箱开关（true=已打开，图标绿） */
   @State trunkOpen: boolean = false;
   /** 【2026-10-31 14:1x】车身部件真实状态：0 关 / 1 开 / 2 未上报（云端门盖字段 + 蓝牙车况） */
@@ -1623,6 +1633,8 @@ struct Index {
       if (this.srcTick > 1000000) {
         this.srcTick = 0;
       }
+      // 远程车控按钮的转圈等待：真值一到就撤掉
+      this.checkPendTruth();
     }, 1000) as number;
     this.statusTimer = setInterval(() => {
       // 推送通道健康 → 2 秒轮询没必要跑，交给 setInterval 里的低频兜底
@@ -7058,6 +7070,7 @@ struct Index {
     this.resultPill('车端未确认，锁态未变，可重试', false, 6000);
     this.lastCmd = '「' + (want === 1 ? '解锁' : '上锁') + '」车端未确认';
     this.lastCmdOk = false;
+    this.onRemoteResult(want === 1 ? 1 : 2, false, '锁指令 20 秒未确认');
   }
 
   /** 车端（蓝牙推送 / 云端车况）确认锁态 → 这时才更新图标并弹胶囊 */
@@ -11111,7 +11124,127 @@ struct Index {
       this.toast('未登记的指令 opr=' + opr);
       return;
     }
-    this.doCloudCmd(c).catch((e: Error) => this.log('[quick] 下发异常: ' + e.message));
+    // 魔毯座舱 / 预约空调是本地页面入口，不是远程指令，不转圈
+    if (opr === 900 || opr === 901) {
+      this.doCloudCmd(c).catch((e: Error) => this.log('[quick] 打开本地入口异常: ' + e.message));
+      return;
+    }
+    if (!this.beginPend(opr, this.cmdLabel(opr, c.name))) {
+      return;
+    }
+    this.doCloudCmd(c).then((ok: boolean) => {
+      if (!ok) {
+        this.onRemoteResult(opr, false, '下发失败');
+      }
+    }).catch((e: Error) => {
+      this.onRemoteResult(opr, false, '下发异常');
+      this.log('[quick] 下发异常: ' + e.message);
+    });
+  }
+
+  /** 开始等待车端确认：上一条还在等时直接拒绝（防重复点击） */
+  private beginPend(opr: number, label: string): boolean {
+    if (this.pendOpr >= 0) {
+      this.toast('「' + this.pendLabel + '」还在等车端回应');
+      return false;
+    }
+    this.pendOpr = opr;
+    this.pendLabel = label;
+    if (this.pendTimer >= 0) {
+      clearTimeout(this.pendTimer);
+    }
+    this.pendTimer = setTimeout(() => {
+      this.pendTimer = -1;
+      if (this.pendOpr === opr) {
+        this.log('[pend] 「' + label + '」opr=' + opr + ' 等车端确认超时 → 撤掉转圈，按当前车况显示');
+        this.endPend('超时');
+        this.resultPill('「' + label + '」等车端确认超时', false, 5000);
+      }
+    }, Index.PEND_MAX_MS) as number;
+    return true;
+  }
+
+  private endPend(why: string): void {
+    if (this.pendOpr < 0) {
+      return;
+    }
+    const was = this.pendOpr;
+    const lb = this.pendLabel;
+    this.pendOpr = -1;
+    this.pendLabel = '';
+    if (this.pendTimer >= 0) {
+      clearTimeout(this.pendTimer);
+      this.pendTimer = -1;
+    }
+    this.log('[pend] 结束等待 opr=' + was + '「' + lb + '」（' + why + '）');
+  }
+
+  /** 这条指令有没有可以直接对表的车况（有就等真值；没有就等云端执行回执） */
+  private pendHasTruth(opr: number): boolean {
+    return opr === 1 || opr === 2 || opr === 7 || opr === 8
+      || opr === 10 || opr === 11 || opr === 23 || opr === 24
+      || opr === 32 || opr === 33 || opr === 36 || opr === 37;
+  }
+
+  /** 当前车况真值是否已经达到该指令的目标状态 */
+  private pendTruthMet(opr: number): boolean {
+    if (opr === 1) {
+      return this.lockKnown && this.lockOpen;
+    }
+    if (opr === 2) {
+      return this.lockKnown && !this.lockOpen;
+    }
+    if (opr === 7) {
+      return this.winOpen === 1;
+    }
+    if (opr === 8) {
+      return this.winOpen === 0;
+    }
+    if (opr === 10) {
+      return this.trunkStateNum() !== 2 && this.trunkOpen;
+    }
+    if (opr === 11) {
+      return this.trunkStateNum() !== 2 && !this.trunkOpen;
+    }
+    if (opr === 23) {
+      return this.acOnShow();
+    }
+    if (opr === 24) {
+      return !this.acOnShow();
+    }
+    if (opr === 32) {
+      return this.defrostOn === 1;
+    }
+    if (opr === 33) {
+      return this.defrostOn === 0;
+    }
+    if (opr === 36) {
+      return this.chargingOn;
+    }
+    if (opr === 37) {
+      return !this.chargingOn;
+    }
+    return false;
+  }
+
+  /** 每秒对一次表：真值到位就撤掉转圈（此时界面显示的就是真值） */
+  private checkPendTruth(): void {
+    if (this.pendOpr < 0) {
+      return;
+    }
+    if (this.pendTruthMet(this.pendOpr)) {
+      this.endPend('车端真值已到位');
+    }
+  }
+
+  /** 云端回执 / 下发结果回来：失败一律收尾；没有真值可等的指令在回执成功时收尾 */
+  private onRemoteResult(opr: number, ok: boolean, why: string): void {
+    if (this.pendOpr !== opr) {
+      return;
+    }
+    if (!ok || !this.pendHasTruth(opr)) {
+      this.endPend(why);
+    }
   }
 
   /** 【完善】数据时间戳：超过 30 分钟明确标陈旧，避免把旧值当实时 */
@@ -12449,29 +12582,49 @@ struct Index {
   /**
    * 蓝牙版面专用：直接下发一条近场动作（只接受已实测的 opr：1 解锁 / 2 上锁 / 10 开尾门 / 11 关尾门 / 12 尾门停止）。
    */
-  private async doNear(opr: number, label: string): Promise<void> {
+  private async doNear(opr: number, label: string): Promise<boolean> {
     this.noteCmd();
     if (this.busy) {
       this.toast('上一条指令还在执行');
-      return;
+      return false;
     }
     this.busy = true;
     this.lastCmd = '「' + label + '」下发中…';
     this.lastCmdOk = false;
     this.log('[near] 蓝牙版面点「' + label + '」opr=' + opr);
+    let ok = false;
     try {
-      const ok = await this.nearFallback(opr);
+      ok = await this.nearFallback(opr);
       this.lastCmdOk = ok;
       this.lastCmd = ok ? ('「' + label + '」已通过蓝牙下发') : ('「' + label + '」蓝牙下发失败');
       if (!ok) {
         this.toast('蓝牙不可用（没连上车？）');
       }
     } catch (e) {
+      ok = false;
       this.log('[near] 异常: ' + (e as Error).message);
       this.toast('蓝牙下发异常');
     } finally {
       this.busy = false;
     }
+    return ok;
+  }
+
+  /** 蓝牙版面的按钮：先上转圈等待，再走蓝牙下发（和云端按钮共用同一套等待逻辑） */
+  private tapNearCmd(opr: number, label: string): void {
+    if (!this.beginPend(opr, label)) {
+      return;
+    }
+    this.doNear(opr, label).then((ok: boolean) => {
+      if (!ok) {
+        this.onRemoteResult(opr, false, '蓝牙下发失败');
+      } else if (!this.pendHasTruth(opr)) {
+        this.onRemoteResult(opr, true, '蓝牙已下发');
+      }
+    }).catch((e: Error) => {
+      this.onRemoteResult(opr, false, '蓝牙下发异常');
+      this.log('[near] 下发异常: ' + e.message);
+    });
   }
 
   /**
@@ -12507,6 +12660,7 @@ struct Index {
       if (await this.nearFallback(cmd.opr)) {
         this.log('[chan] 蓝牙下发成功，不再打云端');
         this.busy = false;
+        this.onRemoteResult(cmd.opr, true, '蓝牙已下发');
         return true;
       }
       this.log('[chan] 蓝牙没成功 → 改走云端「' + cmd.name + '」opr=' + cmd.opr);
@@ -12518,6 +12672,7 @@ struct Index {
       if (cmd.opr === 1 || cmd.opr === 2 || cmd.opr === 10 || cmd.opr === 11 || cmd.opr === 12) {
         this.log('[chan] 车控通道=蓝牙，指令「' + cmd.name + '」opr=' + cmd.opr);
         if (await this.nearFallback(cmd.opr)) {
+          this.onRemoteResult(cmd.opr, true, '蓝牙已下发');
           return true;
         }
         this.toast('蓝牙不可用（没连上车？）');
@@ -12574,7 +12729,7 @@ struct Index {
       this.toast(label + ' 已下发');
       const ev = r.data.replace(/\"/g, '').trim();
       if (ev.length > 0 && ev.length < 40) {
-        this.pollRvcResultTo(ev, label, 1, Math.max(2, Math.ceil(cmd.timeout / 1.5)));
+        this.pollRvcResultTo(ev, label, 1, Math.max(2, Math.ceil(cmd.timeout / 1.5)), cmd.opr);
       }
       return true;
     } catch (e) {
@@ -12586,7 +12741,7 @@ struct Index {
     }
   }
   /** 轮询指定指令的执行结果，最多 maxN 次（每次 1.5s），成功即停 */
-  private pollRvcResultTo(ev: string, name: string, n: number, maxN: number): void {
+  private pollRvcResultTo(ev: string, name: string, n: number, maxN: number, opr: number = 0): void {
     setTimeout(() => {
       Provision.queryResult(this.token, ev, this.serialNo()).then((q) => {
         this.log('「' + name + '」结果 #' + n + ': code=' + q.code + ' ' + q.message
@@ -12608,7 +12763,7 @@ struct Index {
         }
         if (q.ok && innerCode === 20001 && n < maxN) {
           this.log('「' + name + '」仍在执行中（内层 20001），继续查…');
-          this.pollRvcResultTo(ev, name, n + 1, maxN);
+          this.pollRvcResultTo(ev, name, n + 1, maxN, opr);
           return;
         }
         if (q.ok && (innerCode === 20000 || innerCode === -1)) {
@@ -12618,26 +12773,38 @@ struct Index {
           // 【2026-11-04】内层 20000 = 车端真的执行完了 → 立刻拉一次车况，
           // 让锁态/尾门等按云端真值确认（不在这里直接改图标）。与 pollRvcResult 对齐。
           this.refreshVehicleTiles().catch((e: Error) => this.log('[tile] ' + e.message));
+          if (opr > 0) {
+            this.onRemoteResult(opr, true, '云端回执成功');
+          }
         } else if (q.ok && innerCode !== 20001 && innerCode !== 20000) {
           this.lastCmd = '「' + name + '」执行失败 车端码=' + innerCode;
           this.lastCmdOk = false;
           this.toast(name + ' 失败（车端码 ' + innerCode + '）');
           this.log('「' + name + '」失败详情: ' + q.data.substring(0, 200));
+          if (opr > 0) {
+            this.onRemoteResult(opr, false, '车端执行失败');
+          }
         } else if (n < maxN) {
-          this.pollRvcResultTo(ev, name, n + 1, maxN);
+          this.pollRvcResultTo(ev, name, n + 1, maxN, opr);
         } else {
           this.lastCmd = '「' + name + '」超时未确认（以车机状态为准）';
           this.lastCmdOk = false;
           this.toast(name + ' 超时未确认（可能已执行，车机状态为准）');
+          if (opr > 0) {
+            this.onRemoteResult(opr, false, '结果查询超时');
+          }
         }
       }).catch((e: Error) => {
         this.log('结果查询异常: ' + e.message);
         // 以前这里什么都不做，lastCmd 会永远停在「已下发，等车端执行…」
         if (n < maxN) {
-          this.pollRvcResultTo(ev, name, n + 1, maxN);
+          this.pollRvcResultTo(ev, name, n + 1, maxN, opr);
         } else {
           this.lastCmd = '「' + name + '」结果查询失败（指令可能已执行）';
           this.lastCmdOk = false;
+          if (opr > 0) {
+            this.onRemoteResult(opr, false, '结果查询失败');
+          }
         }
       });
     }, 1500);
@@ -13093,7 +13260,9 @@ struct Index {
     // ★ 原来是 cmdIconView(android, px, on) 按值传递：on 来自 cmdStateActive()，
     // 状态变了图标颜色不会刷新（跟 cardTitle 同一类 bug）。改成 $$ 按引用。
     // 注意：@Builder 里不能声明 const/let，所有条件都内联（这条以前踩过）
-    if ($$.android === 'DOOR_UNLOCK' || $$.android === 'LOCK_OPEN') {
+    if ($$.pending === true) {
+      LoadingProgress().width($$.px).height($$.px).color(Theme.brand)
+    } else if ($$.android === 'DOOR_UNLOCK' || $$.android === 'LOCK_OPEN') {
       SymbolGlyph($r('sys.symbol.lock_open')).fontSize($$.px).fontColor([$$.on ? Theme.brandDark : Theme.text2])
     } else if ($$.android === 'DOOR_LOCK' || $$.android === 'LOCK_CLOSE') {
       SymbolGlyph($r('sys.symbol.lock')).fontSize($$.px).fontColor([$$.on ? Theme.brandDark : Theme.text2])
@@ -13184,7 +13353,10 @@ struct Index {
           ForEach(this.favArr, (f: FavCmd) => {
             if (f.s === 'L') {
               Row({ space: 12 }) {
-                this.cmdIconView({ android: this.cmdAndroid(f.o), px: this.favIcon(f.s), on: this.cmdStateActive(f.o) })
+                  this.cmdIconView({
+                    android: this.cmdAndroid(f.o), px: this.favIcon(f.s),
+                    on: this.cmdStateActive(f.o), pending: this.pendOpr === f.o
+                  })
                 Column({ space: 3 }) {
                   Text(this.cmdLabel(f.o, this.cmdName(f.o)))
                     .fontSize(Theme.fsSection)
@@ -13209,7 +13381,10 @@ struct Index {
               .hoverEffect(HoverEffect.Auto).onClick(() => { this.doFav(f.o); })
             } else {
               Column({ space: 6 }) {
-                this.cmdIconView({ android: this.cmdAndroid(f.o), px: this.favIcon(f.s), on: this.cmdStateActive(f.o) })
+                  this.cmdIconView({
+                    android: this.cmdAndroid(f.o), px: this.favIcon(f.s),
+                    on: this.cmdStateActive(f.o), pending: this.pendOpr === f.o
+                  })
                 Text(this.cmdLabel(f.o, this.cmdName(f.o)))
                   .fontSize(this.favFont(f.s))
                   .fontColor(Theme.text2)
@@ -13318,7 +13493,7 @@ struct Index {
       this.log('[fav] opr ' + opr + ' 不在指令表里，忽略');
       return;
     }
-    this.doCloudCmd(c);
+    this.tapQuickCmd(opr);
   }
 
   /** opr → 指令原名（找不到就给「未知」） */
@@ -13587,6 +13762,7 @@ struct Index {
           label: '除霜',
           value: this.defrostValue(),
           active: this.defrostOn === 1,
+          pending: this.pendOpr === 32 || this.pendOpr === 33,
           onTap: () => { this.tapQuickCmd(this.defrostOn === 1 ? 33 : 32); }
         })
         CabinTile({
@@ -13757,6 +13933,7 @@ struct Index {
               title: this.lockEffOpen() ? '闭锁车门' : '解锁车门',
               sub: this.lockSubText(),
               active: this.lockKnown && this.lockEffOpen(),
+              pending: this.pendOpr === 1 || this.pendOpr === 2,
               onTap: () => { this.tapQuickCmd(this.lockEffOpen() ? 2 : 1); }
             })
             CtrlTile({
@@ -13764,6 +13941,7 @@ struct Index {
               title: '上电启动',
               sub: '远程上电',
               active: false,
+              pending: this.pendOpr === 47,
               onTap: () => { this.tapQuickCmd(47); }
             })
             CtrlTile({
@@ -13771,6 +13949,7 @@ struct Index {
               title: this.chargingOn ? '停止充电' : '开始充电',
               sub: this.chargingOn ? '充电中' : '未充电',
               active: this.chargingOn,
+              pending: this.pendOpr === 36 || this.pendOpr === 37,
               onTap: () => { this.tapQuickCmd(this.chargingOn ? 37 : 36); }
             })
             CtrlTile({
@@ -13778,6 +13957,7 @@ struct Index {
               title: this.trunkOpen ? '关闭尾门' : '打开尾门',
               sub: this.trunkSubText(),
               active: this.trunkOpen,
+              pending: this.pendOpr === 10 || this.pendOpr === 11 || this.pendOpr === 12,
               onTap: () => { this.tapQuickCmd(this.trunkOpen ? 11 : 10); }
             })
           }
@@ -13853,7 +14033,7 @@ struct Index {
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
               ForEach(this.cmdGroup === '常用' ? [] : cmdsOfGroup(this.cmdGroup), (c: CloudCmd) => {
                 Column({ space: 6 }) {
-                  this.cmdIconView({ android: c.android, px: 34, on: this.cmdStateActive(c.opr) })
+                  this.cmdIconView({ android: c.android, px: 34, on: this.cmdStateActive(c.opr), pending: this.pendOpr === c.opr })
                   Text(this.cmdLabel(c.opr, c.name))
                     .fontSize(Theme.fsTag)
                     .fontColor(Theme.text2)
@@ -13872,7 +14052,7 @@ struct Index {
                 .margin({ bottom: 10 })
                 // 【2026-10-25 21:1x】没实测过的指令标灰：以前点了没反应，看着像 App 坏了
                 .opacity(this.busy ? 0.45 : (c.name.indexOf('待确认') >= 0 || c.name.indexOf('无反应') >= 0 ? 0.55 : 1))
-                .hoverEffect(HoverEffect.Auto).onClick(() => { this.doCloudCmd(c); })
+                .hoverEffect(HoverEffect.Auto).onClick(() => { this.tapQuickCmd(c.opr); })
               }, (c: CloudCmd) => String(c.id))
             }
             .width('100%')
@@ -13886,7 +14066,7 @@ struct Index {
           Row({ space: 10 }) {
             ForEach(NEAR_MAIN, (n: NearCmdDef) => {
               Column({ space: 10 }) {
-                this.cmdIconView({ android: n.icon, px: 56, on: false })
+                this.cmdIconView({ android: n.icon, px: 56, on: false, pending: this.pendOpr === n.opr })
                 Text(n.label)
                   .fontSize(Theme.fsBody)
                   .fontWeight(FontWeight.Medium)
@@ -13901,7 +14081,7 @@ struct Index {
               .backgroundColor(Theme.fill)
               .borderRadius(18)
               .opacity(this.busy ? 0.45 : 1)
-              .hoverEffect(HoverEffect.Auto).onClick(() => { this.doNear(n.opr, n.label); })
+              .hoverEffect(HoverEffect.Auto).onClick(() => { this.tapNearCmd(n.opr, n.label); })
             }, (n: NearCmdDef) => 'main' + n.opr)
           }
           .width('100%')
@@ -13909,7 +14089,7 @@ struct Index {
           Row({ space: 10 }) {
             ForEach(NEAR_TRUNK, (n: NearCmdDef) => {
               Column({ space: 5 }) {
-                this.cmdIconView({ android: n.icon, px: 26, on: false })
+                this.cmdIconView({ android: n.icon, px: 26, on: false, pending: this.pendOpr === n.opr })
                 Text(n.label)
                   .fontSize(Theme.fsTag)
                   .fontColor(Theme.text2)
@@ -13923,7 +14103,7 @@ struct Index {
               .backgroundColor(Theme.fill)
               .borderRadius(14)
               .opacity(this.busy ? 0.45 : 1)
-              .hoverEffect(HoverEffect.Auto).onClick(() => { this.doNear(n.opr, n.label); })
+              .hoverEffect(HoverEffect.Auto).onClick(() => { this.tapNearCmd(n.opr, n.label); })
             }, (n: NearCmdDef) => 'trunk' + n.opr)
           }
           .width('100%')
