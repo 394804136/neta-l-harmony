@@ -70,6 +70,8 @@ import { StatusRow, cloudRows, setChargingTruth } from '../core/CarStatus';
 import { AnimIcon, BlinkDot } from './components/AnimIcon';
 import { StateIcon } from './components/StateIcon';
 import { StatTile } from './components/StatTile';
+import { CtrlTile } from './components/CtrlTile';
+import { CabinTile } from './components/CabinTile';
 import { Theme } from '../core/Theme';
 import { CarProfileCard } from './sections/CarProfileCard';
 import { AmapKeyCard } from './sections/AmapKeyCard';
@@ -209,6 +211,14 @@ interface FavCmd {
 interface ChipParam {
   label: string;
   value: string;
+}
+
+/** 首页「车辆详情」里的单个轮胎块 */
+interface TireHomeParam {
+  label: string;
+  value: string;
+  temp: string;
+  low: boolean;
 }
 
 interface MetricParam {
@@ -527,6 +537,12 @@ struct Index {
 
   /** 四轮胎压：左前 / 右前 / 左后 / 右后（云端字段 fl/fr/rl/rrTirePressure） */
   @State tires: string[] = ['—', '—', '—', '—'];
+  /** 四轮胎温（℃，空串 = 未上报；蓝牙 tireTempC / 云端 tireXxxTemp - 50） */
+  @State tireTemp: string[] = ['', '', '', ''];
+  /** 除霜状态：0 关 / 1 开 / -1 未上报（云端 airconditionStatus.defrostStatus） */
+  @State defrostOn: number = -1;
+  /** 「远程车控」卡片是否展开全部指令面板 */
+  @State cmdAllOpen: boolean = false;
   /** 上次车况拉取时刻 + 胎压原始值（显示在界面上，区分数据没来还是没渲染） */
   @State vehAt: string = '';
   /** 【完善】云端车况距今多少分钟（-1=还没拉过）；≥30 分钟在界面上打陈旧标记 */
@@ -5688,27 +5704,6 @@ struct Index {
     return v;
   }
 
-  /**
-   * 顶栏状态胶囊文案：以「引擎真实状态」为准。
-   * 之前直接比较 connState === '已连接'，但 connState 实际是「已连接 HOZON… (-45dBm)」，
-   * 永远不相等 → 连着车时也显示「未连接」。
-   */
-  private headConnLabel(): string {
-    if (this.unlockState === 'armed') {
-      return this.unlockRssi < 0 ? ('已连接 ' + this.unlockRssi + 'dBm') : '已连接';
-    }
-    if (this.unlockState === 'connecting') {
-      return '连接中…';
-    }
-    if (this.unlockState === 'scanning') {
-      return '搜索中';
-    }
-    if (this.connState.indexOf('已连接') === 0) {
-      return this.connState;      // 调试页手动连接的情况
-    }
-    return '未连接';
-  }
-
   private headConnOk(): boolean {
     return this.unlockState === 'armed' || this.connState.indexOf('已连接') === 0;
   }
@@ -7667,6 +7662,18 @@ struct Index {
       const joined = arr.join(' / ');
       if (joined !== this.tires.join(' / ')) {
         this.tires = arr;
+        changed = true;
+      }
+    }
+    // 胎温（车端 4 条，℃；某角胎压无效时该角胎温也当未上报）
+    const tt = vs.tireTempC;
+    if (tb.length === 4 && tt.length === 4 && (tb[0] > 0 || tb[1] > 0)) {
+      const arr2: string[] = [];
+      for (let ti = 0; ti < 4; ti++) {
+        arr2.push(tb[ti] > 0 ? String(Math.round(tt[ti])) : '');
+      }
+      if (arr2.join(' / ') !== this.tireTemp.join(' / ')) {
+        this.tireTemp = arr2;
         changed = true;
       }
     }
@@ -10978,6 +10985,182 @@ struct Index {
     return v > 0 ? Theme.brand : Theme.text3;
   }
 
+  // ══════════════ 首页概览数据（续航 / 定位 / 座舱 / 轮胎） ══════════════
+  /** 标题下「更新于 HH:MM:SS」：取最近一次车况到本机的时间，读 srcTick 让它实时走秒 */
+  private updTimeText(): string {
+    if (this.srcTick < 0) {
+      return '';
+    }
+    const ms = this.dataAtMs > 0 ? this.dataAtMs : this.vehAtMs;
+    if (ms <= 0) {
+      return '尚未更新';
+    }
+    const d = new Date(ms);
+    const h = d.getHours();
+    const m = d.getMinutes();
+    const s = d.getSeconds();
+    return (h < 10 ? '0' + h : '' + h) + ':' + (m < 10 ? '0' + m : '' + m) + ':'
+      + (s < 10 ? '0' + s : '' + s);
+  }
+
+  /** 顶栏蓝牙状态胶囊文案 */
+  private connPillText(): string {
+    if (this.unlockState === 'armed') {
+      return this.unlockRssi < 0 ? ('蓝牙已连接 ' + this.unlockRssi + ' dBm') : '蓝牙已连接';
+    }
+    if (this.unlockState === 'connecting') {
+      return '蓝牙连接中…';
+    }
+    if (this.unlockState === 'scanning') {
+      return '正在搜索附近车辆…';
+    }
+    if (this.connState.indexOf('已连接') === 0) {
+      return '蓝牙已连接';
+    }
+    return '蓝牙未连接';
+  }
+
+  /** 驻车位置地址（Traccar 最新地址优先，其次云端地址，最后坐标） */
+  private locAddrText(): string {
+    if (this.carLoc !== null && this.carLoc.address.length > 0) {
+      return (this.carLoc.ageSec > 600 ? '最后位置 · ' : '') + this.carLoc.address;
+    }
+    if (this.carLoc !== null && this.carLoc.lat > 0) {
+      return '坐标 ' + this.carLoc.lat.toFixed(5) + ', ' + this.carLoc.lon.toFixed(5);
+    }
+    if (this.cloudAddr.length > 0) {
+      return this.cloudAddr;
+    }
+    if (this.cloudLat > 0) {
+      return '坐标 ' + this.cloudLat.toFixed(5) + ', ' + this.cloudLon.toFixed(5);
+    }
+    return '暂无位置';
+  }
+
+  /** 座舱卡头：车内 / 车外温度（有哪个显示哪个） */
+  private cabinSummary(): string {
+    const parts: string[] = [];
+    if (this.cabinTemp.length > 0) {
+      parts.push('车内 ' + this.cabinTemp);
+    }
+    let outT = this.outTemp;
+    if (outT.length === 0 && this.ct !== null && this.ct.outsideTemp > -50) {
+      outT = this.ct.outsideTemp.toFixed(0) + '℃';
+    }
+    if (outT.length > 0) {
+      parts.push('车外 ' + outT);
+    }
+    return parts.join(' · ');
+  }
+
+  /** 快速解锁磁贴的锁态小字 */
+  private lockSubText(): string {
+    if (!this.lockKnown) {
+      return '锁态未知';
+    }
+    return this.lockEffOpen() ? '已解锁' : '已闭锁';
+  }
+
+  /** 尾门小字 */
+  private trunkSubText(): string {
+    if (this.trunkStateNum() === 2) {
+      return '尾门未上报';
+    }
+    return this.trunkOpen ? '尾门开着' : '尾门关着';
+  }
+
+  /** 空调状态值 */
+  private acTileValue(): string {
+    if (!this.acOnShow()) {
+      return '已关闭';
+    }
+    const t = this.acTempShowText();
+    return t.length > 0 ? ('开启 ' + t) : '已开启';
+  }
+
+  /** 除霜状态值 */
+  private defrostValue(): string {
+    if (this.defrostOn < 0) {
+      return '未上报';
+    }
+    return this.defrostOn === 1 ? '已开启' : '已关闭';
+  }
+
+  /** 座椅加热/通风是否在开 */
+  private seatActive(): boolean {
+    for (let i = 0; i < this.seatHeat.length; i++) {
+      if (this.seatHeat[i] > 0) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.seatVent.length; i++) {
+      if (this.seatVent[i] > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 座椅状态值：开了列位置 + 档位，全关写未开启，没上报写未上报 */
+  private seatSummary(): string {
+    const names: string[] = ['主驾', '副驾', '左后', '右后'];
+    const on: string[] = [];
+    let known = false;
+    for (let i = 0; i < 4; i++) {
+      const v = this.seatHeat[i];
+      if (v > 0) {
+        on.push(names[i] + ' ' + v + ' 档');
+        known = true;
+      } else if (v === 0) {
+        known = true;
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      const v = this.seatVent[i];
+      if (v > 0) {
+        on.push(names[i] + ' 通风');
+        known = true;
+      } else if (v === 0) {
+        known = true;
+      }
+    }
+    if (on.length > 0) {
+      return on.join(' · ');
+    }
+    return known ? '未开启' : '未上报';
+  }
+
+  /** 轮胎 bar 数值（两位小数，无数据 —） */
+  private tireVal(i: number): string {
+    if (i >= this.tires.length) {
+      return '—';
+    }
+    const v = parseFloat(this.tires[i].replace('bar', '').trim());
+    if (isNaN(v) || v <= 0) {
+      return '—';
+    }
+    return v.toFixed(2);
+  }
+
+  /** 轮胎温度文字 */
+  private tireTempText(i: number): string {
+    if (i >= this.tireTemp.length) {
+      return '';
+    }
+    const t = this.tireTemp[i];
+    return t.length > 0 ? (t + '℃') : '';
+  }
+
+  /** 快速动作：按 opr 取指令表条目并下发（沿用现有渠道选择与回执链路） */
+  private tapQuickCmd(opr: number): void {
+    const c = findCmd(opr);
+    if (c === null) {
+      this.toast('未登记的指令 opr=' + opr);
+      return;
+    }
+    this.doCloudCmd(c).catch((e: Error) => this.log('[quick] 下发异常: ' + e.message));
+  }
+
   /** 【完善】数据时间戳：超过 30 分钟明确标陈旧，避免把旧值当实时 */
   private vehStampText(): string {
     if (this.vehAt.length === 0) {
@@ -11827,6 +12010,22 @@ struct Index {
         } else {
           this.log('[src] 蓝牙胎压（' + this.tires.join('/') + '）比云端新 → 不覆盖');
         }
+        // 胎温：云端 raw - 50（与胎压同一套来源优先级）
+        const tempKeys: string[] = ['tireLeftFrontTemp', 'tireRightFrontTemp', 'tireLeftAfterTemp',
+          'tireRightAfterTemp'];
+        const gotT: string[] = [];
+        for (let t2 = 0; t2 < tempKeys.length; t2++) {
+          const rawT = this.findKeyDeep(vd.data, tempKeys[t2]);
+          if (rawT !== null && rawT.length > 0) {
+            const tv = Number(rawT);
+            gotT.push((isNaN(tv) || tv < 0 || tv >= 254) ? '' : String(Math.round(tv - 50)));
+          } else {
+            gotT.push('');
+          }
+        }
+        if (!(this.bleStatusAt > 0 && Date.now() - this.bleStatusAt < 90000)) {
+          this.tireTemp = gotT;
+        }
         this.vehAt = this.hhmm(Date.now());
         this.vehAtMs = Date.now();
         this.dataAtMs = Date.now();
@@ -11914,6 +12113,14 @@ struct Index {
         if (aoutv !== null && aoutv.length > 0) {
           const n2 = Number(aoutv);
           this.outTemp = (isNaN(n2) || n2 >= 254) ? '' : ((n2 * 0.5 - 55).toFixed(1) + '℃');
+        }
+        // 除霜状态（airconditionStatus.defrostStatus：1=开，0=关）
+        const dfv = this.findKeyDeep(vd.data, 'defrostStatus');
+        if (dfv !== null && dfv.length > 0) {
+          const dn = Number(dfv);
+          if (!isNaN(dn) && (dn === 0 || dn === 1)) {
+            this.defrostOn = dn;
+          }
         }
 
         // ── 车窗真实状态（官方 initWindow 原样实现）──
@@ -12531,43 +12738,54 @@ struct Index {
       Text('').width(0).height(0).opacity(this.darkRev >= 0 ? 0 : 0)
       // ───────── 顶部标题栏 ─────────
       Row() {
-        Column({ space: 3 }) {
+        Column({ space: 2 }) {
           Text(this.carTitle)
-            .fontSize(Theme.fsTitle)
+            .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor(Theme.text1)
-          Text((this.userName.length > 0 ? ('已登录 · ' + this.phone) : '未登录')
-            + (this.curVerCode > 0 ? ('  ·  b' + String(this.curVerCode))
-              : (this.curVerName.length > 0 ? ('  ·  ' + this.curVerName) : '')))
-            .fontSize(Theme.fsSub)
-            .fontColor(Theme.text3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Row({ space: 8 }) {
+            Text(this.token.length > 0 ? ('更新于 ' + this.updTimeText()) : ('未登录 · ' + this.updTimeText()))
+              .fontSize(Theme.fsSub)
+              .fontColor(this.token.length > 0 ? Theme.text3 : Theme.warnText)
+            if (this.newVerName.length > 0) {
+              Text('新版本 ' + this.newVerName)
+                .fontSize(Theme.fsTag)
+                .fontColor(Theme.textOnBrand)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .backgroundColor(Theme.danger)
+                .borderRadius(Theme.rPill)
+                .hoverEffect(HoverEffect.Auto).onClick(() => { this.curTab = 2; })
+            }
+          }
+          .alignItems(VerticalAlign.Center)
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        Row({ space: 6 }) {
+        // 蓝牙连接状态胶囊（已连接显示 dBm，失败/搜索中如实写）
+        Row({ space: 5 }) {
+          SymbolGlyph(this.headConnOk() ? $r('sys.symbol.bluetooth') : $r('sys.symbol.bluetooth_slash'))
+            .fontSize(15)
+            .fontColor([Theme.brand])
           Circle()
-            .width(7)
-            .height(7)
+            .width(6)
+            .height(6)
             .fill(this.headConnOk() ? Theme.ok : Theme.text3)
-          Text(this.headConnLabel())
+          Text(this.connPillText())
             .fontSize(Theme.fsSub)
-            .fontColor(this.headConnOk() ? Theme.ok : Theme.text2)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.headConnOk() ? Theme.okText : Theme.text2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        .padding({ left: 10, right: 12, top: 6, bottom: 6 })
+        .padding({ left: 10, right: 12, top: 7, bottom: 7 })
         .backgroundColor(Theme.card)
         .borderRadius(Theme.rPill)
-
-        if (this.newVerName.length > 0) {
-          Text('新版本 ' + this.newVerName)
-            .fontSize(Theme.fsTag)
-            .fontColor(Theme.textOnBrand)
-            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
-            .backgroundColor(Theme.danger)
-            .borderRadius(Theme.rPill)
-            .margin({ left: 6 })
-            .hoverEffect(HoverEffect.Auto).onClick(() => { this.curTab = 2; })
-        }
+        .constraintSize({ maxWidth: 200 })
+        .shadow({ radius: 8, color: '#0A000000', offsetX: 0, offsetY: 2 })
+        .margin({ left: 8 })
       }
       .width('100%')
       // 深色模式下这张渐变必须跟着卡片色走，否则是「白→黑」的脏渐变
@@ -12759,8 +12977,11 @@ struct Index {
                 .fontWeight(this.tabOn(i) ? FontWeight.Medium : FontWeight.Normal)
             }
             .layoutWeight(1)
-            .height('100%')
+            .height(48)
             .justifyContent(FlexAlign.Center)
+            .backgroundColor(this.tabOn(i) ? (Theme.isDark() ? '#1FFFFFFF' : '#0F000000') : '#00000000')
+            .borderRadius(18)
+            .margin({ left: 3, right: 3 })
             .hoverEffect(HoverEffect.Auto).onClick(() => {
               if (i === 3) {
                 router.pushUrl({ url: 'pages/Qiankun' });   // 美式：网页容器，独立页
@@ -13245,14 +13466,323 @@ struct Index {
       .width('100%')
   }
 
+  // ═══════════════════════ 首页概览卡（续航 / 定位）═══════════════════════
+  @Builder
+  homeOverview() {
+    Column({ space: 14 }) {
+      // 纯电续航 + 电量圆环
+      Row() {
+        Column({ space: 2 }) {
+          Text('纯电续航')
+            .fontSize(Theme.fsSub)
+            .fontColor(Theme.text3)
+          Row({ space: 4 }) {
+            Text(this.rangeEv.length > 0 ? this.rangeEv : '—')
+              .fontSize(46)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Theme.text1)
+              .maxLines(1)
+            Text('km')
+              .fontSize(Theme.fsSub)
+              .fontColor(Theme.text3)
+              .margin({ bottom: 8 })
+          }
+          .alignItems(VerticalAlign.Bottom)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Stack({ alignContent: Alignment.Center }) {
+          Progress({
+            value: this.socPct < 0 ? 0 : (this.socPct > 100 ? 100 : this.socPct),
+            total: 100,
+            type: ProgressType.Ring
+          })
+            .width(92)
+            .height(92)
+            .style({ strokeWidth: 7, enableSmoothEffect: true })
+            .color(this.socColor())
+            .backgroundColor(Theme.track)
+          Column({ space: 0 }) {
+            Text(this.socPct >= 0 ? (Math.round(this.socPct) + '%') : '—')
+              .fontSize(21)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Theme.text1)
+            Text('电量')
+              .fontSize(Theme.fsTag)
+              .fontColor(Theme.text3)
+          }
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 燃油续航 + 油量进度条
+      Column({ space: 7 }) {
+        Row() {
+          Column({ space: 2 }) {
+            Text('燃油续航')
+              .fontSize(Theme.fsSub)
+              .fontColor(Theme.text3)
+            Row({ space: 4 }) {
+              Text(this.rangeOil.length > 0 ? this.rangeOil : '—')
+                .fontSize(28)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.text1)
+                .maxLines(1)
+              Text('km')
+                .fontSize(Theme.fsTag)
+                .fontColor(Theme.text3)
+                .margin({ bottom: 4 })
+            }
+            .alignItems(VerticalAlign.Bottom)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Text(this.fuelPct >= 0 ? ('油量 ' + this.fuelPct + '%') : '油量 —')
+            .fontSize(Theme.fsSub)
+            .fontColor(this.fuelPct >= 0 && this.fuelPct < 15 ? Theme.warnText : Theme.text2)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Bottom)
+
+        Stack({ alignContent: Alignment.Start }) {
+          Row()
+            .width('100%')
+            .height(5)
+            .backgroundColor(Theme.track)
+            .borderRadius(3)
+          Row()
+            .width((this.fuelPct < 0 ? 0 : (this.fuelPct > 100 ? 100 : this.fuelPct)) + '%')
+            .height(5)
+            .backgroundColor(this.fuelPct >= 0 && this.fuelPct < 15 ? Theme.warn : Theme.brand)
+            .borderRadius(3)
+        }
+        .width('100%')
+        .height(5)
+      }
+      .width('100%')
+
+      if (this.chargingOn) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.bolt'))
+            .fontSize(14)
+            .fontColor([Theme.ok])
+          Text('充电中')
+            .fontSize(Theme.fsSub)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.ok)
+          if (this.chgPower.length > 0) {
+            Text(this.chgPower + ' kW')
+              .fontSize(Theme.fsSub)
+              .fontColor(Theme.text1)
+          }
+          if (this.chgRemainText.length > 0) {
+            Text(this.chgRemainText)
+              .fontSize(Theme.fsTag)
+              .fontColor(Theme.text3)
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .width('100%')
+      }
+
+      this.hLine()
+
+      // 驻车位置
+      Row() {
+        Column({ space: 3 }) {
+          Text('驻车位置')
+            .fontSize(Theme.fsTag)
+            .fontColor(Theme.text3)
+          Text(this.locAddrText())
+            .fontSize(Theme.fsBody)
+            .fontColor(Theme.text1)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        .margin({ right: 10 })
+
+        Row({ space: 1 }) {
+          Text('导航')
+            .fontSize(Theme.fsSub)
+            .fontColor(Theme.text2)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(12)
+            .fontColor([Theme.text3])
+        }
+        .padding({ left: 10, right: 6, top: 6, bottom: 6 })
+        .backgroundColor(Theme.fill)
+        .borderRadius(Theme.rPill)
+        .hoverEffect(HoverEffect.Auto)
+        .onClick(() => { this.openCarLocMap(); })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(Theme.padCard)
+    .backgroundColor(Theme.card)
+    .borderRadius(Theme.rCard)
+    .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
+  }
+
+  // ═══════════════════════ 首页座舱卡 ═══════════════════════
+  @Builder
+  homeCabinCard() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('座舱')
+          .fontSize(Theme.fsSection)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.text1)
+          .layoutWeight(1)
+        if (this.cabinSummary().length > 0) {
+          Text(this.cabinSummary())
+            .fontSize(Theme.fsSub)
+            .fontColor(Theme.text3)
+            .maxLines(1)
+        }
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([Theme.text3])
+          .margin({ left: 2 })
+      }
+      .width('100%')
+      .hoverEffect(HoverEffect.Auto)
+      .onClick(() => { this.openMagicCockpit(); })
+
+      Row({ space: 8 }) {
+        CabinTile({
+          label: '空调',
+          value: this.acTileValue(),
+          active: this.acOnShow(),
+          onTap: () => { this.openMagicCockpit(); }
+        })
+        CabinTile({
+          label: '除霜',
+          value: this.defrostValue(),
+          active: this.defrostOn === 1,
+          onTap: () => { this.tapQuickCmd(this.defrostOn === 1 ? 33 : 32); }
+        })
+        CabinTile({
+          label: '座椅',
+          value: this.seatSummary(),
+          active: this.seatActive(),
+          onTap: () => { this.openMagicCockpit(); }
+        })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(Theme.padCard)
+    .backgroundColor(Theme.card)
+    .borderRadius(Theme.rCard)
+    .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
+  }
+
+  // ═══════════════════════ 首页车辆详情卡（胎压 / 胎温）═══════════════════════
+  @Builder
+  tireCell($$: TireHomeParam) {
+    Column({ space: 2 }) {
+      Text($$.label)
+        .fontSize(Theme.fsTag)
+        .fontColor(Theme.text3)
+      Row({ space: 3 }) {
+        Text($$.value)
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($$.low ? Theme.dangerText : ($$.value === '—' ? Theme.text3 : Theme.text1))
+        if ($$.value !== '—') {
+          Text('bar')
+            .fontSize(10)
+            .fontColor(Theme.text3)
+            .margin({ bottom: 2 })
+        }
+      }
+      .alignItems(VerticalAlign.Bottom)
+      if ($$.temp.length > 0) {
+        Text($$.temp)
+          .fontSize(Theme.fsTag)
+          .fontColor(Theme.text3)
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  homeDetailCard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('车辆详情')
+          .fontSize(Theme.fsSection)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.text1)
+          .layoutWeight(1)
+        Row({ space: 1 }) {
+          Text('车况')
+            .fontSize(Theme.fsSub)
+            .fontColor(Theme.text3)
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(12)
+            .fontColor([Theme.text3])
+        }
+        .padding({ left: 8, top: 4, bottom: 4 })
+        .hoverEffect(HoverEffect.Auto)
+        .onClick(() => { this.curTab = 1; })
+      }
+      .width('100%')
+
+      Row() {
+        Column({ space: 24 }) {
+          this.tireCell({ label: '左前', value: this.tireVal(0), temp: this.tireTempText(0),
+            low: this.tireLow(this.tires[0]) })
+          this.tireCell({ label: '左后', value: this.tireVal(2), temp: this.tireTempText(2),
+            low: this.tireLow(this.tires[2]) })
+        }
+        .width('26%')
+        .alignItems(HorizontalAlign.Start)
+
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.nl_car_top_light'))
+            .width('100%')
+            .height(150)
+            .objectFit(ImageFit.Contain)
+        }
+        .layoutWeight(1)
+        .height(160)
+
+        Column({ space: 24 }) {
+          this.tireCell({ label: '右前', value: this.tireVal(1), temp: this.tireTempText(1),
+            low: this.tireLow(this.tires[1]) })
+          this.tireCell({ label: '右后', value: this.tireVal(3), temp: this.tireTempText(3),
+            low: this.tireLow(this.tires[3]) })
+        }
+        .width('26%')
+        .alignItems(HorizontalAlign.End)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding(Theme.padCard)
+    .backgroundColor(Theme.card)
+    .borderRadius(Theme.rCard)
+    .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
+  }
+
   // ═══════════════════════ 车控 ═══════════════════════
   @Builder
   controlTab() {
     Scroll() {
       Column({ space: Theme.gapCard }) {
 
-        // 【2026-10-24 09:2x 用户要求】顶部两个磁贴（车门锁/尾门）已移除：
-        // 车锁状态无法从云端/BLE 可靠读取，尾门 opr 也没定位，留着只会误导。
+        // ── 首页概览（续航 / 电量 / 油量 / 驻车位置）──
+        this.homeOverview()
 
         // ── 最近一条指令的结果 ──
         if (this.lastCmd.length > 0) {
@@ -13278,21 +13808,70 @@ struct Index {
           })
         }
 
-        // ── 远程车控（云端 71 条：官方本车开放 33 + 实验 38）──
+        // ── 远程车控（快捷 4 格 + 展开全部 71 条）──
         Column({ space: 12 }) {
-          // 标题右侧文案直接读状态（不走 @Builder 按值传参，否则切档后不刷新）
           Row() {
             Text('远程车控')
               .fontSize(Theme.fsSection)
               .fontWeight(FontWeight.Medium)
               .fontColor(Theme.text1)
               .layoutWeight(1)
-            Text(this.cloudCmdOn ? (this.bleFirstOn ? '自动 · 蓝牙优先' : '71 条 · 云端') : '蓝牙直连')
-              .fontSize(Theme.fsSub)
-              .fontColor(Theme.text3)
+            Row({ space: 1 }) {
+              Text(this.cmdAllOpen ? '收起' : '全部')
+                .fontSize(Theme.fsSub)
+                .fontColor(Theme.text3)
+              SymbolGlyph(this.cmdAllOpen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([Theme.text3])
+            }
+            .padding({ left: 8, top: 4, bottom: 4 })
+            .hoverEffect(HoverEffect.Auto)
+            .onClick(() => { this.cmdAllOpen = !this.cmdAllOpen; })
           }
           .width('100%')
 
+          // 四个快捷动作：按当前车况换文案（锁着 = 解锁 / 充着 = 停止充电 …）
+          Row({ space: 8 }) {
+            CtrlTile({
+              icon: this.lockEffOpen() ? 'lock_open' : 'lock',
+              title: this.lockEffOpen() ? '闭锁车门' : '解锁车门',
+              sub: this.lockSubText(),
+              active: this.lockKnown && this.lockEffOpen(),
+              onTap: () => { this.tapQuickCmd(this.lockEffOpen() ? 2 : 1); }
+            })
+            CtrlTile({
+              icon: 'power',
+              title: '上电启动',
+              sub: '远程上电',
+              active: false,
+              onTap: () => { this.tapQuickCmd(47); }
+            })
+            CtrlTile({
+              icon: 'bolt',
+              title: this.chargingOn ? '停止充电' : '开始充电',
+              sub: this.chargingOn ? '充电中' : '未充电',
+              active: this.chargingOn,
+              onTap: () => { this.tapQuickCmd(this.chargingOn ? 37 : 36); }
+            })
+            CtrlTile({
+              icon: this.trunkOpen ? 'trunk_open' : 'trunk',
+              title: this.trunkOpen ? '关闭尾门' : '打开尾门',
+              sub: this.trunkSubText(),
+              active: this.trunkOpen,
+              onTap: () => { this.tapQuickCmd(this.trunkOpen ? 11 : 10); }
+            })
+          }
+          .width('100%')
+
+          // 非默认通道（仅云端 / 仅蓝牙）折起后要留一句提示，否则用户不知道快捷格为什么发不出去
+          if (!this.cmdAllOpen && (!this.cloudCmdOn || !this.bleFirstOn)) {
+            Text('车控通道：' + (!this.cloudCmdOn ? '仅蓝牙' : '仅云端') + ' · 点「全部」切换')
+              .fontSize(Theme.fsTag)
+              .fontColor(Theme.warnText)
+              .width('100%')
+          }
+
+          if (this.cmdAllOpen) {
           // ★【2026-10-30 00:3x】原来「用云端下发」+「蓝牙优先」两个开关表达三种状态，
           // 看着像重复功能（用户直接问了）。合并成一个三档选择，一档一句话：
           //   自动   蓝牙已连就先走蓝牙，失败改云端（官方同样策略）
@@ -13435,12 +14014,19 @@ struct Index {
             .fontColor(Theme.text3)
             .width('100%')
           }
+          }
         }
         .width('100%')
         .padding(Theme.padCard)
         .backgroundColor(Theme.card)
         .borderRadius(Theme.rCard)
         .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
+
+        // ── 座舱 ──
+        this.homeCabinCard()
+
+        // ── 车辆详情（胎压 / 胎温）──
+        this.homeDetailCard()
 
         // ── 自动解锁与保活 ──
         Column({ space: 0 }) {
