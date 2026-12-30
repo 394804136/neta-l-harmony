@@ -2,14 +2,18 @@ import { http } from '@kit.NetworkKit';
 import { EmptyState } from './components/EmptyState';
 import { NavBar } from './components/NavBar';
 import { Theme } from '../core/Theme';
+import { JsonSafe } from '../core/JsonSafe';
+import { CarLocApi } from '../core/CarLoc';
 
 /**
- * 充电历史 —— 数据来自车机「哪吒美式」的 SQLite（NAS 定时同步）
- * 接口（同源，经 rc 反代到 NAS 的 neta-data:5314）：
+ * 充电历史 —— 充电记录/曲线 + 电池健康 + 30 天能耗（原「充电与电池」弹窗并入本页）
+ * 数据来自车机「哪吒美式」的 SQLite（NAS 定时同步）：
  *   /neta/health                  取「数据更新于」
  *   /neta/summary                 汇总 + 最近一次
  *   /neta/charge/sessions?limit=N 会话列表
  *   /neta/charge/session?id=…     单次会话 + 采样曲线
+ *   /neta/charge/live             本次充电实时
+ *   /car?bat=1                    电池健康 / 近 30 天能耗 / 提示
  */
 
 const NETA_BASE: string = 'https://neta.example.com:10845/neta';
@@ -220,10 +224,17 @@ struct ChgHistory {
   private liveTimer: number = -1;
   private tickTimer: number = -1;
   private liveLastTs: number = 0;
+  // ── 电池健康 / 30 天能耗 / 提示（/car?bat=1）──
+  @State healthText: string = '';
+  @State capText: string = '';
+  @State monthText: string = '';
+  @State tips: string[] = [];
+  @State batErr: string = '';
 
   aboutToAppear(): void {
     this.reload();
     this.pollLive();
+    this.loadBattery();
     // 本地 5 秒拉一次（响应只有 1~2KB，很轻）；车机侧每 20 秒上报一版，所以看上去约 20 秒变一次
     this.liveTimer = setInterval(() => {
       this.pollLive();
@@ -289,6 +300,62 @@ struct ChgHistory {
     }
     const d = new Date(ms);
     return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+  }
+
+  /** 拉电池健康 / 30 天能耗 / 提示（/car?bat=1；与充电记录两个同步源，互不影响） */
+  private async loadBattery(): Promise<void> {
+    this.batErr = '';
+    let txt = '';
+    for (let i = 0; i < CarLocApi.HOSTS.length; i++) {
+      try {
+        // 公网入口只转发 /car，所以数据挂在 /car?bat=1 上（手机在移动网络时只有公网可达）
+        txt = await CarLocApi.getTextRaw(CarLocApi.HOSTS[i] + '/car?bat=1', 3000, 12000);
+        if (txt.length > 0) {
+          CarLocApi.lastOkHost = i;
+          break;
+        }
+      } catch (e) {
+        txt = '';
+      }
+    }
+    if (txt.length === 0) {
+      this.batErr = '读不到电池数据（车机与 NAS 都要在线）';
+      return;
+    }
+    const root = JsonSafe.obj(txt);
+    if (root['ok'] !== true) {
+      this.batErr = String(root['err'] ?? '数据不可用');
+      return;
+    }
+    // 可用容量 = 充入 kWh ÷ (结束 SOC − 起始 SOC)；最新一次 ÷ 历史最大 = 健康度
+    const cap = root['capacity'] as Record<string, Object>;
+    if (cap !== undefined && cap !== null) {
+      const hp = cap['healthPct'];
+      this.healthText = (hp !== undefined && hp !== null) ? (String(hp) + '%') : '—';
+      const latest = cap['latest'];
+      const nominal = cap['nominal'];
+      if (latest !== undefined && latest !== null) {
+        this.capText = '反算可用容量 ' + String(latest) + ' kWh（标称 ' + String(nominal ?? '—') + ' kWh）';
+      } else {
+        this.capText = '还没有足够的一次完整充电来反算容量';
+      }
+    }
+    const m30 = root['month30'] as Record<string, Object>;
+    if (m30 !== undefined && m30 !== null) {
+      const km = Number(String(m30['km'] ?? '0'));
+      const kwh = Number(String(m30['kwh'] ?? '0'));
+      const cons = km > 0 ? (kwh / km * 100).toFixed(1) : '0';
+      this.monthText = '近 30 天 ' + km.toFixed(0) + ' km · ' + cons + ' kWh/100km · 电费 ¥'
+        + String(m30['cost'] ?? '0');
+    }
+    const tp = root['tips'] as Object[];
+    const ts: string[] = [];
+    if (Array.isArray(tp)) {
+      for (let i = 0; i < tp.length; i++) {
+        ts.push(String(tp[i]));
+      }
+    }
+    this.tips = ts;
   }
 
   /** 拉一次实时充电数据（充电中 15 秒一次；没在充也只更新状态，不做别的） */
@@ -727,6 +794,7 @@ struct ChgHistory {
         actionText: this.loading ? '' : '刷新',
         onAction: () => {
           this.reload();
+          this.loadBattery();
         }
       })
       .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -787,6 +855,78 @@ struct ChgHistory {
             .padding(14)
             .backgroundColor(Theme.card)
             .borderRadius(Theme.rCard)
+          }
+
+          // ── 电池健康 / 近 30 天能耗（原「充电与电池」弹窗并入）──
+          if (this.healthText.length > 0 || this.batErr.length > 0) {
+            Column({ space: 8 }) {
+              Row({ space: 8 }) {
+                Text('电池健康')
+                  .fontSize(Theme.fsSection)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.text1)
+                  .layoutWeight(1)
+                if (this.healthText.length > 0) {
+                  Text(this.healthText)
+                    .fontSize(34)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Number(this.healthText.replace('%', '')) >= 95 ? Theme.ok : Theme.brand)
+                    .maxLines(1)
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              if (this.capText.length > 0) {
+                Text(this.capText)
+                  .fontSize(13)
+                  .fontColor(Theme.text2)
+                  .width('100%')
+              }
+              if (this.monthText.length > 0) {
+                Divider().color(Theme.line).strokeWidth(0.5)
+                Text(this.monthText)
+                  .fontSize(13)
+                  .fontColor(Theme.text1)
+                  .width('100%')
+              }
+              if (this.batErr.length > 0) {
+                Text(this.batErr)
+                  .fontSize(Theme.fsSub)
+                  .fontColor(Theme.text3)
+                  .width('100%')
+              }
+              Text('算法：充入度数 ÷ SOC 变化 × 100 得可用容量；再除以官方标称容量（118 Ah ≈ 40.2 kWh）')
+                .fontSize(11)
+                .fontColor(Theme.text3)
+                .width('100%')
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(Theme.card)
+            .borderRadius(Theme.rCard)
+            .alignItems(HorizontalAlign.Start)
+          }
+
+          if (this.tips.length > 0) {
+            Column({ space: 6 }) {
+              Text('提示')
+                .fontSize(Theme.fsSection)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.noticeText)
+                .width('100%')
+              ForEach(this.tips, (t: string) => {
+                Text('· ' + t)
+                  .fontSize(Theme.fsSub)
+                  .fontColor(Theme.noticeText)
+                  .width('100%')
+              }, (t: string, idx: number) => 'tip' + idx)
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(Theme.noticeBg)
+            .borderRadius(Theme.rCard)
+            .alignItems(HorizontalAlign.Start)
           }
 
           if (this.rows.length === 0 && !this.loading) {

@@ -12,7 +12,6 @@ export struct CarProfileCard {
   @Prop otaOpen: boolean = false;
   @Prop carCfgName: string = '';
   @Prop plateNo: string = '';
-  @Prop mileageKm: number = 0;
   @Prop useDays: number = 0;
   @Prop saleDate: string = '';
   @Prop bleLine: string = '';
@@ -100,18 +99,7 @@ export struct CarProfileCard {
       }
       .width('100%')
 
-      // 里程 / 用车天数
-      Row() {
-        Text('总里程')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text2)
-        Blank()
-        Text(this.mileageKm > 0 ? (this.mileageKm + ' km') : '—')
-          .fontSize(Theme.fsBody)
-          .fontColor(Theme.text1)
-      }
-      .width('100%')
-
+      // 用车天数（总里程在「车辆状态」卡，这里不重复）
       Row() {
         Text('用车')
           .fontSize(Theme.fsBody)

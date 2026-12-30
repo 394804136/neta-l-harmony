@@ -35,7 +35,6 @@ import { ShareListDialog, ShareRec } from './dialogs/ShareListDialog';
 import { ShareKeyDialog } from './dialogs/ShareKeyDialog';
 import { BkPassDialog } from './dialogs/BkPassDialog';
 import { UpdateDialog } from './dialogs/UpdateDialog';
-import { BatteryDialog } from './dialogs/BatteryDialog';
 import { ParkDialog } from './dialogs/ParkDialog';
 import { MagicCockpitDialog } from './dialogs/MagicCockpitDialog';
 import { AcReserveDialog } from './dialogs/AcReserveDialog';
@@ -262,7 +261,6 @@ struct Index {
   // ── 车辆档案 / 车机系统（2026-10-30 01:1x，官方 4 个接口实测可用）──
   @State carCfgName: string = '';        // 增程310闪充PRO版
   @State plateNo: string = '';           // 车牌（运行时从接口取）
-  @State mileageKm: number = 0;
   @State useDays: number = 0;
   @State saleDate: string = '';
   @State otaVer: string = '';            // 车机固件 1.2.1
@@ -726,7 +724,6 @@ struct Index {
   @State appForeground: boolean = true;
   /** 新版本弹窗控制器 */
   private updateDialogCtl: CustomDialogController | null = null;
-  private batteryCtl: CustomDialogController | null = null;
   private bkPassCtl: CustomDialogController | null = null;
   private shareCtl: CustomDialogController | null = null;
   private shareListCtl: CustomDialogController | null = null;
@@ -1117,7 +1114,6 @@ struct Index {
   /** 常用分组是否处于编辑态 */
   @State favEdit: boolean = false;
   /** 蓝牙侧车况（车端主动推送，断网也能有） */
-  @State bleCarInfo: string = '';
   @State connState: string = '未连接';
   @State devices: ScannedDevice[] = [];
   @State logs: string[] = [];
@@ -1509,9 +1505,8 @@ struct Index {
     this.unlockEngine.onTargetSeen = (id: string) => {
       Store.setStr('carMac', id);
     };
-    // 车端推送的车况（蓝牙来源）→ 车况页
+    // 车端推送的车况（蓝牙来源）→ 刷新蓝牙在线时间（原始值已写进日志）
     this.unlockEngine.onCarStatus = (summary: string) => {
-      this.bleCarInfo = summary;
       this.onBleAlive();
     };
     // 【2026-10-28 18:4x】车端结构化车况：电量/续航/胎压/位置，蓝牙直接给，不依赖云端
@@ -6738,19 +6733,6 @@ struct Index {
     }
   }
 
-  /** 打开「充电与电池」（延迟建控制器，避免启动时就构造对话框） */
-  private openBattery(): void {
-    if (this.batteryCtl === null) {
-      this.batteryCtl = new CustomDialogController({
-        builder: BatteryDialog({}),
-        autoCancel: true,
-        alignment: DialogAlignment.Center,
-        customStyle: true
-      });
-    }
-    this.batteryCtl.open();
-  }
-
   /**
    * 【锁态真值 2026-11-15】用车端快照纠正锁态/电源。
    * 只做「状态翻转」这一件事：锁态与当前界面不一致才动手，一致就什么都不做，
@@ -9029,11 +9011,11 @@ struct Index {
       const r3 = await Provision.healthRecord(this.token, this.vin, this.serialNo());
       if (r3.ok && r3.data.length > 0) {
         const o = JSON.parse(r3.data) as Record<string, Object>;
-        this.mileageKm = o['currentMileage'] === undefined ? 0 : Number(o['currentMileage']);
+        const profMile: number = o['currentMileage'] === undefined ? 0 : Number(o['currentMileage']);
         this.useDays = o['useTime'] === undefined ? 0 : Number(o['useTime']);
         const st = o['saleTime'] === undefined || o['saleTime'] === null ? '' : String(o['saleTime']);
         this.saleDate = st.length >= 10 ? st.substring(0, 10) : st;
-        this.log('[profile] 里程 ' + this.mileageKm + ' km，用车 ' + this.useDays + ' 天，销售 ' + this.saleDate);
+        this.log('[profile] 里程 ' + profMile + ' km，用车 ' + this.useDays + ' 天，销售 ' + this.saleDate);
       }
     } catch (e) {
       this.log('[profile] 车辆档案异常: ' + (e as Error).message);
@@ -14074,20 +14056,6 @@ struct Index {
             }
           })
 
-          this.hLine()
-
-          Row() {
-            Text('蓝牙状态')
-              .fontSize(Theme.fsBody)
-              .fontColor(Theme.text2)
-            Blank()
-            Text(this.unlockState + (this.unlockRssi !== 0 ? '  ' + this.unlockRssi + ' dBm' : ''))
-              .fontSize(Theme.fsSub)
-              .fontColor(Theme.text1)
-          }
-          .width('100%')
-          .height(44)
-
           Row() {
             Text('目标车')
               .fontSize(Theme.fsBody)
@@ -14103,6 +14071,161 @@ struct Index {
           }
           .width('100%')
           .height(44)
+
+          this.hLine()
+
+          // 自动解锁判定（原「钥匙」页的阈值面板，和开关合到一张卡里）
+          Column({ space: 2 }) {
+            Row({ space: 10 }) {
+              Text('自动解锁判定')
+                .fontSize(Theme.fsBody)
+                .fontColor(Theme.text1)
+                .layoutWeight(1)
+              Text('当前：' + this.presetName())
+                .fontSize(Theme.fsTag)
+                .fontColor(Theme.brand)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .backgroundColor(Theme.okBg)
+                .borderRadius(9)
+              // 展开/收拢只用图标（鸿蒙系统风格的细圆头 chevron，展开时转 180°）
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(Theme.fsSection)
+                .fontColor([Theme.text3])
+                .rotate({ angle: this.thOpen ? 180 : 0 })
+            }
+            .width('100%')
+            .padding({ top: 10, bottom: 10 })
+            .hoverEffect(HoverEffect.Auto).onClick(() => {
+              this.thOpen = !this.thOpen;
+              Store.setStr('thOpen', this.thOpen ? '1' : '0');
+              this.log('[cfg] 自动解锁判定面板 ' + (this.thOpen ? '展开' : '收拢'));
+            })
+
+            if (this.thOpen) {
+            // 远 / 中 / 近 / 自定义
+            Row({ space: 8 }) {
+              ForEach(['近', '中', '远', '自定义'], (n: string) => {
+                Text(n)
+                  .fontSize(Theme.fsBody)
+                  .fontColor(this.presetName() === n ? Theme.textOnBrand : Theme.text2)
+                  .backgroundColor(this.presetName() === n ? Theme.brand : Theme.fill)
+                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                  .borderRadius(Theme.rPill)
+                  .hoverEffect(HoverEffect.Auto).onClick(() => { this.applyPreset(n); })
+              }, (n: string) => n)
+            }
+            .width('100%')
+            .padding({ top: 8, bottom: 4 })
+
+            this.thRow(0, '建连门槛（多远开始连）', '调高=更近才连 / 调低=更远就连；实际会提前到「发送解锁门槛 −7dBm」，让车端先自己解锁')
+            this.hLine()
+            this.thRow(1, '保持门槛（低了就断链上锁）', '调高=稍弱就锁 / 调低=更抗干扰；会自动跟住建连门槛')
+            this.hLine()
+            this.thRow(2, '抖动拍数（连续几拍才断）', '越大越不容易误锁')
+            this.hLine()
+            this.thRow(3, '平滑样本（RSSI 取平均）', '越大越稳但反应慢')
+            this.hLine()
+            // 【b6091】发解锁帧门槛：可拖动/点按，改完立即按新值判
+            Column({ space: 4 }) {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text('发送解锁门槛')
+                    .fontSize(Theme.fsBody)
+                    .fontColor(Theme.text1)
+                  Text('信号达到这个强度才发蓝牙解锁帧；调低=稍弱也发，调高=更近才发')
+                    .fontSize(Theme.fsTag)
+                    .fontColor(Theme.text3)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text('−')
+                  .fontSize(Theme.fsSection)
+                  .fontColor(Theme.brand)
+                  .width(32)
+                  .height(32)
+                  .textAlign(TextAlign.Center)
+                  .borderRadius(16)
+                  .backgroundColor(Theme.fill)
+                  .hoverEffect(HoverEffect.Auto)
+                  .onClick(() => { this.setSendDb(this.thSend - 1); })
+                Text(String(this.thSend) + ' dBm')
+                  .fontSize(Theme.fsBody)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.brand)
+                  .width(76)
+                  .textAlign(TextAlign.Center)
+                Text('+')
+                  .fontSize(Theme.fsSection)
+                  .fontColor(Theme.brand)
+                  .width(32)
+                  .height(32)
+                  .textAlign(TextAlign.Center)
+                  .borderRadius(16)
+                  .backgroundColor(Theme.fill)
+                  .hoverEffect(HoverEffect.Auto)
+                  .onClick(() => { this.setSendDb(this.thSend + 1); })
+              }
+              .width('100%')
+
+              Slider({
+                value: this.thSend,
+                min: -100,
+                max: -50,
+                step: 1,
+                style: SliderStyle.OutSet
+              })
+                .width('100%')
+                .selectedColor(Theme.brand)
+                .blockColor(Theme.card)
+                .trackColor(Theme.fill)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  // 【b6093】拖动中只改值（实时生效），不写日志不写盘；松手才应用 + 存盘 + 记一行
+                  this.thSend = Math.round(v);
+                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                    this.applyTh();
+                  } else if (this.unlockEngine !== null) {
+                    this.unlockEngine.setUnlockSendRssiQuiet(this.thSend);
+                  }
+                })
+            }
+            .width('100%')
+            .padding({ top: 7, bottom: 7 })
+
+            this.hLine()
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text('严格按阈值建连')
+                  .fontSize(Theme.fsBody)
+                  .fontColor(Theme.text1)
+                Text('开：打开 App/亮屏/重连都先扫描，够近才建连（慢 1~3 秒）')
+                  .fontSize(Theme.fsTag)
+                  .fontColor(Theme.text3)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.strictGate })
+                .selectedColor(Theme.brand)
+                .onChange((on: boolean) => {
+                  this.strictGate = on;
+                  Store.setStr('strictGate', on ? '1' : '0');
+                  if (this.unlockEngine !== null) {
+                    this.unlockEngine.setStrictGate(on);
+                  }
+                  this.log('[cfg] 严格按阈值建连 = ' + (on ? '开' : '关'));
+                })
+            }
+            .width('100%')
+            .padding({ top: 8, bottom: 4 })
+
+            Text('提示：车端自己也在判距离。上表改的是我们这一侧的连接节奏，调完请在车边实测一次再定。')
+              .fontSize(Theme.fsTag)
+              .fontColor(Theme.text3)
+              .width('100%')
+              .margin({ top: 6 })
+            }
+          }
         }
         .width('100%')
         .padding({ left: Theme.padCard, right: Theme.padCard, top: 6, bottom: 6 })
@@ -14338,7 +14461,7 @@ struct Index {
           this.entryTile('⇢', '行程', '里程 · 电耗 · 智驾占比', () => {
             router.pushUrl({ url: 'pages/Trips' });
           })
-          this.entryTile('⚡', '充电历史', '每次充电的电量、花费、曲线', () => {
+          this.entryTile('⚡', '充电与电池', '充电记录 · 曲线 · 电池健康', () => {
             router.pushUrl({ url: 'pages/ChgHistory' });
           })
         }
@@ -14358,22 +14481,6 @@ struct Index {
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
-            Text('导出原始')
-              .fontSize(Theme.fsSub)
-              .fontColor(Theme.text2)
-              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-              .backgroundColor(Theme.fill)
-              .borderRadius(Theme.rCard)
-              .margin({ right: 8 })
-              .hoverEffect(HoverEffect.Auto).onClick(() => { this.dumpVehicleJson(); })
-            Text('记录状态码')
-              .fontSize(Theme.fsSub)
-              .fontColor(Theme.text2)
-              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-              .backgroundColor(Theme.fill)
-              .borderRadius(Theme.rCard)
-              .margin({ right: 8 })
-              .hoverEffect(HoverEffect.Auto).onClick(() => { this.recordStatusCode(); })
             Button('刷新')
               .height(32)
               .fontSize(Theme.fsSub)
@@ -14384,8 +14491,6 @@ struct Index {
               .hoverEffect(HoverEffect.Auto).onClick(() => { this.doVehicle(); })
           }
           .width('100%')
-
-          this.probePanel()
 
           if (this.vehicleLoading) {
             Row({ space: 8 }) {
@@ -14480,22 +14585,6 @@ struct Index {
           .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
         }
 
-        if (this.bleCarInfo.length > 0) {
-          Row({ space: 8 }) {
-            Image($r('app.media.nl_door'))
-              .width(18)
-              .height(18)
-            Text('蓝牙直读（断网可用）：' + this.bleCarInfo)
-              .fontSize(Theme.fsSub)
-              .fontColor(Theme.brand)
-              .layoutWeight(1)
-          }
-          .width('100%')
-          .padding(Theme.sp3)
-          .backgroundColor(Theme.brandLight)
-          .borderRadius(Theme.rCard)
-        }
-
         Text('已登录后自动刷新：亮屏/接近时 60 秒一次，静默档 5 分钟一次 · 想对照状态码可到「调试」页记录')
           .fontSize(Theme.fsTag)
           .fontColor(Theme.text3)
@@ -14505,7 +14594,7 @@ struct Index {
         // 【2026-10-30 01:1x】车辆档案 / 车机系统（官方 4 个接口实测可用）
         CarProfileCard({
           profileAt: this.profileAt, otaVer: this.otaVer, otaNotes: this.otaNotes, otaOpen: this.otaOpen,
-          carCfgName: this.carCfgName, plateNo: this.plateNo, mileageKm: this.mileageKm,
+          carCfgName: this.carCfgName, plateNo: this.plateNo,
           useDays: this.useDays, saleDate: this.saleDate,
           bleLine: this.bleCarLine(), authSummaryText: this.authSummary(), authUsers: this.authUsers,
           authOpen: this.authOpen,
@@ -14594,38 +14683,7 @@ struct Index {
         .borderRadius(Theme.rCard)
         .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
 
-        // ── 充电与电池（2026-11-18）入口做成整行卡片，别只藏在标题右边的小标签里 ──
-        Row({ space: 10 }) {
-          Text('电')
-            .fontSize(Theme.fsSection)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.brand)
-            .textAlign(TextAlign.Center)
-            .width(36).height(36)
-            .backgroundColor(Theme.brandLight)
-            .borderRadius(10)
-          Column({ space: 2 }) {
-            Text('充电与电池')
-              .fontSize(Theme.fsSection)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.text1)
-            Text('充电账本 · 电池健康 · 30 天能耗')
-              .fontSize(Theme.fsTag)
-              .fontColor(Theme.text3)
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          Text('查看')
-            .fontSize(Theme.fsSub)
-            .fontColor(Theme.brand)
-        }
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .alignItems(VerticalAlign.Center)
-        .backgroundColor(Theme.card)
-        .borderRadius(Theme.rCard)
-        .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
-        .hoverEffect(HoverEffect.Auto).onClick(() => { this.openBattery(); })
+        // ── 充电与电池入口已在「充电历史」页内（充电记录 + 电池健康合并），这里不重复 ──
 
         // ── 位置详情（地址在「车控」首页驻车位置卡，这里放坐标 / 精度 / 上报）──
         Column({ space: 10 }) {
@@ -15601,170 +15659,6 @@ struct Index {
         .backgroundColor(Theme.card)
         .borderRadius(Theme.rCard)
         .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
-
-          // ── 自动解锁判定阈值：现场可调（改完立即生效，存本地）──
-          Column({ space: 2 }) {
-            Row({ space: 10 }) {
-              Text('◇')
-                .fontSize(15).fontColor(Theme.brand)
-                .width(34).height(34).textAlign(TextAlign.Center)
-                .backgroundColor(Theme.brandLight).borderRadius(10)
-              Text('自动解锁判定')
-                .fontSize(Theme.fsSection)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Theme.text1)
-                .layoutWeight(1)
-              Text('当前：' + this.presetName())
-                .fontSize(Theme.fsTag)
-                .fontColor(Theme.brand)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .backgroundColor(Theme.okBg)
-                .borderRadius(9)
-              // 展开/收拢只用图标（鸿蒙系统风格的细圆头 chevron，展开时转 180°）
-              SymbolGlyph($r('sys.symbol.chevron_down'))
-                .fontSize(Theme.fsSection)
-                .fontColor([Theme.text3])
-                .rotate({ angle: this.thOpen ? 180 : 0 })
-            }
-            .width('100%')
-            .padding({ top: 2, bottom: 2 })
-            .hoverEffect(HoverEffect.Auto).onClick(() => {
-              this.thOpen = !this.thOpen;
-              Store.setStr('thOpen', this.thOpen ? '1' : '0');
-              this.log('[cfg] 自动解锁判定面板 ' + (this.thOpen ? '展开' : '收拢'));
-            })
-
-            if (this.thOpen) {
-            // 远 / 中 / 近 / 自定义
-            Row({ space: 8 }) {
-              ForEach(['近', '中', '远', '自定义'], (n: string) => {
-                Text(n)
-                  .fontSize(Theme.fsBody)
-                  .fontColor(this.presetName() === n ? Theme.textOnBrand : Theme.text2)
-                  .backgroundColor(this.presetName() === n ? Theme.brand : Theme.fill)
-                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                  .borderRadius(Theme.rPill)
-                  .hoverEffect(HoverEffect.Auto).onClick(() => { this.applyPreset(n); })
-              }, (n: string) => n)
-            }
-            .width('100%')
-            .padding({ top: 8, bottom: 4 })
-
-            this.thRow(0, '建连门槛（多远开始连）', '调高=更近才连 / 调低=更远就连；实际会提前到「发送解锁门槛 −7dBm」，让车端先自己解锁')
-            this.hLine()
-            this.thRow(1, '保持门槛（低了就断链上锁）', '调高=稍弱就锁 / 调低=更抗干扰；会自动跟住建连门槛')
-            this.hLine()
-            this.thRow(2, '抖动拍数（连续几拍才断）', '越大越不容易误锁')
-            this.hLine()
-            this.thRow(3, '平滑样本（RSSI 取平均）', '越大越稳但反应慢')
-            this.hLine()
-            // 【b6091】发解锁帧门槛：可拖动/点按，改完立即按新值判
-            Column({ space: 4 }) {
-              Row({ space: 8 }) {
-                Column({ space: 2 }) {
-                  Text('发送解锁门槛')
-                    .fontSize(Theme.fsBody)
-                    .fontColor(Theme.text1)
-                  Text('信号达到这个强度才发蓝牙解锁帧；调低=稍弱也发，调高=更近才发')
-                    .fontSize(Theme.fsTag)
-                    .fontColor(Theme.text3)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text('−')
-                  .fontSize(Theme.fsSection)
-                  .fontColor(Theme.brand)
-                  .width(32)
-                  .height(32)
-                  .textAlign(TextAlign.Center)
-                  .borderRadius(16)
-                  .backgroundColor(Theme.fill)
-                  .hoverEffect(HoverEffect.Auto)
-                  .onClick(() => { this.setSendDb(this.thSend - 1); })
-                Text(String(this.thSend) + ' dBm')
-                  .fontSize(Theme.fsBody)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Theme.brand)
-                  .width(76)
-                  .textAlign(TextAlign.Center)
-                Text('+')
-                  .fontSize(Theme.fsSection)
-                  .fontColor(Theme.brand)
-                  .width(32)
-                  .height(32)
-                  .textAlign(TextAlign.Center)
-                  .borderRadius(16)
-                  .backgroundColor(Theme.fill)
-                  .hoverEffect(HoverEffect.Auto)
-                  .onClick(() => { this.setSendDb(this.thSend + 1); })
-              }
-              .width('100%')
-
-              Slider({
-                value: this.thSend,
-                min: -100,
-                max: -50,
-                step: 1,
-                style: SliderStyle.OutSet
-              })
-                .width('100%')
-                .selectedColor(Theme.brand)
-                .blockColor(Theme.card)
-                .trackColor(Theme.fill)
-                .onChange((v: number, mode: SliderChangeMode) => {
-                  // 【b6093】拖动中只改值（实时生效），不写日志不写盘；松手才应用 + 存盘 + 记一行
-                  this.thSend = Math.round(v);
-                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                    this.applyTh();
-                  } else if (this.unlockEngine !== null) {
-                    this.unlockEngine.setUnlockSendRssiQuiet(this.thSend);
-                  }
-                })
-            }
-            .width('100%')
-            .padding({ top: 7, bottom: 7 })
-
-            this.hLine()
-            Row({ space: 8 }) {
-              Column({ space: 2 }) {
-                Text('严格按阈值建连')
-                  .fontSize(Theme.fsBody)
-                  .fontColor(Theme.text1)
-                Text('开：打开 App/亮屏/重连都先扫描，够近才建连（慢 1~3 秒）')
-                  .fontSize(Theme.fsTag)
-                  .fontColor(Theme.text3)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              Toggle({ type: ToggleType.Switch, isOn: this.strictGate })
-                .selectedColor(Theme.brand)
-                .onChange((on: boolean) => {
-                  this.strictGate = on;
-                  Store.setStr('strictGate', on ? '1' : '0');
-                  if (this.unlockEngine !== null) {
-                    this.unlockEngine.setStrictGate(on);
-                  }
-                  this.log('[cfg] 严格按阈值建连 = ' + (on ? '开' : '关'));
-                })
-            }
-            .width('100%')
-            .padding({ top: 8, bottom: 4 })
-
-            Text('提示：车端自己也在判距离。上表改的是我们这一侧的连接节奏，调完请在车边实测一次再定。')
-              .fontSize(Theme.fsTag)
-              .fontColor(Theme.text3)
-              .width('100%')
-              .margin({ top: 6 })
-            }
-          }
-          .width('100%')
-          .padding(Theme.padCard)
-          .alignItems(HorizontalAlign.Start)
-          .backgroundColor(Theme.card)
-          .borderRadius(Theme.rCard)
-          .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
 
         // ── 分享：官方分享 + 本地钥匙分享 ──
         Column({ space: 10 }) {
@@ -17036,6 +16930,13 @@ struct Index {
               this.dumpVehicleJson();
               this.toast('已导出原始车况，点「上传日志」发给我');
             })
+          Button('记录状态码')
+            .height(34)
+            .fontSize(Theme.fsSub)
+            .fontColor(Theme.text1)
+            .backgroundColor(Theme.card)
+            .borderRadius(17)
+            .hoverEffect(HoverEffect.Auto).onClick(() => { this.recordStatusCode(); })
           Button('胎压诊断')
             .height(34)
             .fontSize(Theme.fsSub)
@@ -17091,6 +16992,16 @@ struct Index {
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
       .width('100%')
+
+      // 数据探针（原车况页的调试工具，统一收在调试页）
+      Column() {
+        this.probePanel()
+      }
+      .width('100%')
+      .padding({ left: Theme.padCard, right: Theme.padCard, top: 10, bottom: 10 })
+      .backgroundColor(Theme.card)
+      .borderRadius(Theme.rCard)
+      .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
 
       // ── 日志控制台（【2026-10-29 22:2x】等级着色 + tag 胶囊 + 筛选 + 复制）──
       Column({ space: 8 }) {
