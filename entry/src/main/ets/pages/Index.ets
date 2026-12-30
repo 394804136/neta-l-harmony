@@ -67,7 +67,7 @@ import { taskpool } from '@kit.ArkTS';
 import { connection, http } from '@kit.NetworkKit';
 import { connection as btConnection } from '@kit.ConnectivityKit';
 import { StatusRow, cloudRows, setChargingTruth } from '../core/CarStatus';
-import { AnimIcon, BlinkDot } from './components/AnimIcon';
+import { AnimIcon } from './components/AnimIcon';
 import { StateIcon } from './components/StateIcon';
 import { StatTile } from './components/StatTile';
 import { CtrlTile } from './components/CtrlTile';
@@ -198,19 +198,13 @@ function formDimName(dim: number): string {
 
 /**
  * 【2026-10-24 13:2x】ArkUI 的 @Builder **按值传参不会随状态刷新**（官方已知限制）：
- * 之前 tireChip('左前', this.tires[0]) 这种写法，第一次渲染时的 '—' 就被缓存住了，
- * 后来 this.tires 变成 2.48bar 界面也不更新 —— 胎压"不显示"的真正原因。
- * 改成**按引用传参**（传对象字面量），状态变化才会重新渲染。
+ * 第一次渲染时的 '—' 会被缓存住，状态变了界面也不更新。
+ * 改成**按引用传参**（参数名写 `$$`，调用处传对象字面量），状态变化才会重新渲染。
  */
 /** 常用云端按键：opr + 尺寸档（L 大 / M 中 / S 小） */
 interface FavCmd {
   o: number;
   s: string;
-}
-
-interface ChipParam {
-  label: string;
-  value: string;
 }
 
 /** 首页「车辆详情」里的单个轮胎块 */
@@ -5617,12 +5611,6 @@ struct Index {
     return isNaN(n) ? 0 : n;
   }
 
-  /** 电量进度条宽度 */
-  private socWidth(): string {
-    const v = this.socPct < 0 ? 0 : (this.socPct > 100 ? 100 : this.socPct);
-    return v + '%';
-  }
-
   /** 电量配色：充足绿 / 偏低橙 / 危险红 */
   private socColor(): string {
     if (this.socPct < 0) {
@@ -10968,23 +10956,6 @@ struct Index {
    * 车窗副标题：优先显示开度最大的那扇窗，例如「主驾 97%」；全关显示「关」；无数据返回空
    * 编码依据见 winPct 的注释（16=关、16+N=开N%、1=全开）
    */
-  /** 【完善】座椅加热读数：-1=本次车况没带 · 0=关 · 1~3=档位 */
-  private seatText(i: number): string {
-    const v = this.seatHeat[i];
-    if (v < 0) {
-      return '—';
-    }
-    return v === 0 ? '关' : (v + '档');
-  }
-
-  private seatColor(i: number): string {
-    const v = this.seatHeat[i];
-    if (v < 0) {
-      return Theme.text3;
-    }
-    return v > 0 ? Theme.brand : Theme.text3;
-  }
-
   // ══════════════ 首页概览数据（续航 / 定位 / 座舱 / 轮胎） ══════════════
   /** 标题下「更新于 HH:MM:SS」：取最近一次车况到本机的时间，读 srcTick 让它实时走秒 */
   private updTimeText(): string {
@@ -11186,8 +11157,8 @@ struct Index {
   }
 
   /**
-   * 车机直读里那些「车身部件」卡还没有的东西：车外温度、有雨、充电枪、防盗、双闪。
-   * 车内温度在卡头、胎压在四个轮子、座椅加热在下面一行、里程在「车辆状态」里，都不在这里重复。
+   * 车机直读里那些「车身部件」卡还没有的东西：有雨、充电枪、防盗、双闪。
+   * 车外温度在「车控」首页座舱卡头、车内温度也在那里、胎压在首页车辆详情、里程在「车辆状态」里，都不在这里重复。
    */
   private ctExtraText(): string {
     const t = this.ct;
@@ -11195,9 +11166,6 @@ struct Index {
       return '';
     }
     const parts: string[] = [];
-    if (t.outsideTemp > -50) {
-      parts.push('车外 ' + t.outsideTemp.toFixed(0) + '℃');
-    }
     if (t.rain === 1) {
       parts.push('有雨');
     }
@@ -13131,29 +13099,6 @@ struct Index {
     return !isNaN(n) && n > 0 && n < 2.0;
   }
 
-  /** 轮胎角标（绝对定位在车轮附近） */
-  @Builder
-  tireChip($$: ChipParam) {
-    Column({ space: 1 }) {
-      // 【2026-10-31 14:0x】胎压偏低时数值旁边闪红点，跟真实胎压联动
-      Row({ space: 3 }) {
-        Text($$.value === '—' ? '—' : $$.value)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.tireLow($$.value) ? Theme.dangerText : ($$.value === '—' ? Theme.text3 : Theme.text1))
-          .maxLines(1)
-        BlinkDot({ show: this.tireLow($$.value), dotSize: 6 })
-      }
-      .alignItems(VerticalAlign.Center)
-      Text($$.label)
-        .fontSize(9)
-        .fontColor(Theme.text3)
-    }
-    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-    .backgroundColor(this.tireLow($$.value) ? Theme.dangerBg : ($$.value === '—' ? Theme.bg : Theme.brandLight))
-    .borderRadius(9)
-  }
-
   /**
    * 【2026-10-31 19:2x 用户要求「这个界面的图标也要改」】
    * 车控页图标统一规则：
@@ -13573,19 +13518,12 @@ struct Index {
             .fontSize(Theme.fsSub)
             .fontWeight(FontWeight.Medium)
             .fontColor(Theme.ok)
-          if (this.chgPower.length > 0) {
-            Text(this.chgPower + ' kW')
-              .fontSize(Theme.fsSub)
-              .fontColor(Theme.text1)
-          }
-          if (this.chgRemainText.length > 0) {
-            Text(this.chgRemainText)
-              .fontSize(Theme.fsTag)
-              .fontColor(Theme.text3)
-              .layoutWeight(1)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
+          Text('功率与剩余时间见「车况」')
+            .fontSize(Theme.fsTag)
+            .fontColor(Theme.text3)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .width('100%')
       }
@@ -14281,124 +14219,13 @@ struct Index {
           .borderRadius(Theme.rCard)
         }
 
-        // ── 车身部件（车辆俯视图 + 两态图标 + 真实状态）【本页第一张卡】──
-        // 【2026-10-31 14:1x】开=张开高亮并呼吸，关=合上变暗，车端没报的显示"未上报"，
-        // 不猜。车锁/后备箱/空调来自蓝牙 car8 + 云端；车门来自云端 doorCoverStatus；
-        // 车窗/天窗云端目前只有原始字段、语义未定 → 保持"未上报"，等原始导出确认。
+        // ── 车身部件：只放开合状态图标（轮胎/座舱/续航/位置在「车控」首页）──
         Column({ space: 10 }) {
-          Row() {
-            Text('车身部件')
-              .fontSize(Theme.fsSection)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.text1)
-              .layoutWeight(1)
-            Text(this.cabinTemp.length > 0 ? ('车内 ' + this.cabinTemp) : (this.chargingOn ? '充电中' : (this.lockOpen ? '已解锁' : '已闭锁')))
-              .fontSize(Theme.fsTag)
-              .fontColor(this.chargingOn ? Theme.ok : (this.lockOpen ? Theme.brand : Theme.text3))
-              // 【2026-11-18 22:3x】锁态/充电状态切换加 220ms 过渡，不再瞬变
-              .animation({ duration: 220, curve: Curve.EaseOut })
-          }
-          .width('100%')
-
-
-          // 左右两列紧贴车图（角标不再飘到卡片边缘）：
-          // 车图竖版 398x768，高度固定 250 → 宽约 130，两侧留白由列吃掉
-          Row() {
-            Column({ space: 72 }) {
-              this.tireChip({ label: '左前', value: this.tires[0] })
-              this.tireChip({ label: '左后', value: this.tires[2] })
-            }
-            .width('26%')
-            .height(250)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.End)
-
-            // 【2026-10-31 14:1x】车顶图联动：解锁 → 描边呼吸；充电中 → 光环流转
-            Stack({ alignContent: Alignment.Center }) {
-              if (this.chargingOn) {
-                // 【恢复充电提示】外环随 chgPulse 缩放 + 明暗呼吸，内环常亮 —— 充电中一眼能看出来。
-                // chgPulse 原本就有定时器在翻（0.9 秒一次），但源码事故后没有 UI 读它，等于白跑。
-                Row()
-                  .width(this.chgPulse ? 214 : 196)
-                  .height(this.chgPulse ? 214 : 196)
-                  .borderRadius(this.chgPulse ? 107 : 98)
-                  .border({ width: 2, color: Theme.ok })
-                  .opacity(this.chgPulse ? 0.22 : 0.8)
-                  .animation({ duration: 900, curve: Curve.EaseInOut })
-                Row()
-                  .width(182)
-                  .height(182)
-                  .borderRadius(91)
-                  .border({ width: 1.5, color: Theme.ok })
-                  .opacity(0.55)
-              }
-              if (this.lockOpen) {
-                Row()
-                  .width(210)
-                  .height(210)
-                  .borderRadius(105)
-                  .border({ width: 2, color: Theme.brand })
-                  .opacity(0.35)
-              }
-              Image($r('app.media.nl_car_top_light'))
-                .width('100%')
-                .height(250)
-                .objectFit(ImageFit.Contain)
-              // 【b6166】车模型正中显示实时电量（车机真值 2 秒一刷；拿不到时显示云端/蓝牙值）
-              if (this.socPct >= 0) {
-                Column({ space: 0 }) {
-                  Text(Math.round(this.socPct) + '%')
-                    .fontSize(30)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.chargingOn ? Theme.ok : Theme.text1)
-                    .animation({ duration: 220, curve: Curve.EaseOut })
-                  Text('电量')
-                    .fontSize(Theme.fsTag)
-                    .fontColor(Theme.text3)
-                }
-              }
-            }
-            .layoutWeight(1)
-            .height(250)
-
-            Column({ space: 72 }) {
-              this.tireChip({ label: '右前', value: this.tires[1] })
-              this.tireChip({ label: '右后', value: this.tires[3] })
-            }
-            .width('26%')
-            .height(250)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Start)
-          }
-          .width('100%')
-          .height(250)
-          .alignItems(VerticalAlign.Center)
-
-          if (this.chargingOn) {
-            Row({ space: 8 }) {
-              Text('⚡ 充电中')
-                .fontSize(Theme.fsSub)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Theme.ok)
-              if (this.chgPower.length > 0) {
-                Text(this.chgPower + ' kW')
-                  .fontSize(Theme.fsSub)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Theme.text1)
-              }
-              if (this.chgRemainText.length > 0) {
-                Text(this.chgRemainText)
-                  .fontSize(Theme.fsTag)
-                  .fontColor(Theme.text3)
-                  .layoutWeight(1)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-            }
+          Text('车身部件')
+            .fontSize(Theme.fsSection)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.text1)
             .width('100%')
-            .justifyContent(FlexAlign.Center)
-            .margin({ top: 2 })
-          }
 
           Row({ space: 8 }) {
             Text(this.stampText())
@@ -14406,7 +14233,7 @@ struct Index {
               .fontColor(this.vehStampColor())
               .layoutWeight(1)
               .maxLines(1)
-              .textAlign(TextAlign.Center)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
             if (this.ct === null && this.ctFail >= 5) {
               // 车机离线时给一个「唤醒」入口：云端 opr=19，约 45 秒上电
               Text(this.wakeBusy ? (this.wakeText.length > 0 ? this.wakeText : '唤醒中…') : '唤醒')
@@ -14424,65 +14251,36 @@ struct Index {
             }
           }
           .width('100%')
-          .margin({ top: 4 })
 
           this.hLine()
 
+          // 五个开合态并排（cellW 60 → 5×60 刚好一行）
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
             StateIcon({
-              state: this.lockStateNum(), label: '车锁',
-              // 【2026-11-17 00:2x 用户要求】原来跟车门/车窗一样只写"关/开"，
-              // 车锁的"关"到底是锁上了还是没锁，看不出。改成明确的两态文字。
+              state: this.lockStateNum(), label: '车锁', cellW: 60,
               sub: !this.lockKnown ? '未知' : (this.lockOpen ? '已解锁' : '已闭锁'),
               iconOff: $r('app.media.ve_ic_full_lock_closed'), iconOn: $r('app.media.ve_ic_full_lock_opened')
             })
             StateIcon({
-              state: this.doorOpen, label: '车门',
-              // 【b5837】原来开关两态共用一个 nl_door.png，而那张图画的就是"门开着"，
-              // 所以车门明明是关的也像开着。改成一对专用图标：关=门板贴合、开=门向外旋开
+              state: this.doorOpen, label: '车门', cellW: 60,
               iconOff: $r('app.media.ve_ic_door_closed'), iconOn: $r('app.media.ve_ic_door_opened')
             })
             StateIcon({
-              state: this.trunkStateNum(), label: '后备箱',
+              state: this.trunkStateNum(), label: '后备箱', cellW: 60,
               iconOff: $r('app.media.ve_ic_trunk_closed'), iconOn: $r('app.media.ve_ic_trunk_opened')
             })
             StateIcon({
-              state: this.winOpen, label: '车窗',
+              state: this.winOpen, label: '车窗', cellW: 60,
               sub: this.winSubText(),
               iconOff: $r('app.media.ve_ic_window_closed'), iconOn: $r('app.media.ve_ic_window_opened')
             })
             StateIcon({
-              state: this.skyOpen, label: '天窗',
+              state: this.skyOpen, label: '天窗', cellW: 60,
               iconOff: $r('app.media.ve_ic_skylight_closed'), iconOn: $r('app.media.ve_ic_skylight_opened')
-            })
-            StateIcon({
-              state: this.acOnShow() ? 1 : 0, label: '空调',
-              sub: this.acOnShow() ? ('开 ' + this.acTempShowText()) : '关',
-              iconOff: $r('app.media.ve_ic_ac_closed'), iconOn: $r('app.media.ve_ic_ac_opened')
             })
           }
           .width('100%')
           .padding({ top: 2, bottom: 2 })
-
-          // ── 座椅加热档位（四座，数据来自云端车况；0=关显示灰字）【完善】──
-          Row({ space: 6 }) {
-            Text('座椅加热')
-              .fontSize(Theme.fsTag)
-              .fontColor(Theme.text3)
-            Text('主 ' + this.seatText(0))
-              .fontSize(Theme.fsTag)
-              .fontColor(this.seatColor(0))
-            Text('副 ' + this.seatText(1))
-              .fontSize(Theme.fsTag)
-              .fontColor(this.seatColor(1))
-            Text('左后 ' + this.seatText(2))
-              .fontSize(Theme.fsTag)
-              .fontColor(this.seatColor(2))
-            Text('右后 ' + this.seatText(3))
-              .fontSize(Theme.fsTag)
-              .fontColor(this.seatColor(3))
-          }
-          .width('100%')
 
           if (this.ctExtraText().length > 0) {
             Text(this.ctExtraText())
@@ -14492,10 +14290,10 @@ struct Index {
               .maxLines(2)
           }
 
-          // ── 12V 电瓶（C）【2026-11-14 20:1x】 ──
+          // ── 12V 电瓶（C）【2026-11-14 20:1x】──
           // 数据源只有云端 `battery12Voltage`（×0.1）。阈值按「静置电压」定：云端实测本车静置
           // 122 = 12.2V（完全正常），所以 12.0V 以下才算偏低、11.8V 以下才喊亏电风险；
-          // ≥13.0V 是 DCDC 在工作（车醒着/充电中），不是"更高更好"。
+          // ≥13.0V 是 DCDC 在工作（车醒着/充电中），不是"更高越好"。
           this.hLine()
           Row({ space: 6 }) {
             Text('12V 电瓶')
@@ -14611,10 +14409,8 @@ struct Index {
             .width('100%')
             .padding({ top: 18, bottom: 18 })
           } else {
-            // 三个关键指标
+            // 两个关键指标（电量/续航/油量在「车控」首页的概览卡）
             Row({ space: Theme.sp2 }) {
-              this.metricCell({ label: '电量', value: this.carNum(0), unit: '%', icon: $r('app.media.ve_ic_battery'),
-                anim: this.socPct >= 0 && this.socPct < 20 ? 'blink' : 'flow', on: this.socPct >= 0 })
               this.metricCell({ label: '总里程', value: this.carNum(1), unit: 'km', icon: $r('app.media.ve_ic_mileage'),
                 anim: 'none', on: false })
               this.metricCell({ label: '车速', value: this.carNum(2), unit: 'km/h', icon: $r('app.media.ve_ic_speed'),
@@ -14624,58 +14420,20 @@ struct Index {
             .padding({ top: 8, bottom: 10 })
             .alignItems(VerticalAlign.Center)
 
-            // 电量进度条
-            Row({ space: 10 }) {
-              Stack({ alignContent: Alignment.Start }) {
-                Row()
-                  .width('100%')
-                  .height(7)
-                  .backgroundColor(Theme.track)
-                  .borderRadius(4)
-                Row()
-                  .width(this.socWidth())
-                  .height(7)
-                  .backgroundColor(this.socColor())
-                  .borderRadius(4)
-              }
-              .layoutWeight(1)
-              .height(7)
-
-            }
-            .width('100%')
-            .padding({ bottom: 4 })
-
-            // ── 续航 / 充电：并进这张卡，每一项都是一个小卡片块 ──
-            if (this.rangeEv.length > 0 || this.rangeOil.length > 0 || this.chgPower.length > 0 || this.fuelPct >= 0) {
-              Row() {
-                Text('续航 / 充电')
-                  .fontSize(Theme.fsTag)
-                  .fontColor(Theme.text3)
-                Blank()
-                if (this.rangeTotal.length > 0) {
-                  Text('共 ' + this.rangeTotal + ' km')
-                    .fontSize(Theme.fsTag)
-                    .fontColor(Theme.text3)
-                }
-              }
-              .width('100%')
-              .padding({ top: 12, bottom: 8 })
+            // ── 充电明细：只在有充电数据时出现（首页只显示「充电中」状态）──
+            if (this.chgPower.length > 0) {
+              Text('充电')
+                .fontSize(Theme.fsTag)
+                .fontColor(Theme.text3)
+                .width('100%')
+                .padding({ top: 8, bottom: 8 })
 
               Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-                if (this.rangeEv.length > 0 || this.rangeOil.length > 0) {
-                  StatTile({ label: '纯电续航', value: this.rangeEv.length > 0 ? this.rangeEv : '—', unit: 'km' })
-                  StatTile({ label: '燃油续航', value: this.rangeOil.length > 0 ? this.rangeOil : '—', unit: 'km' })
-                }
-                if (this.fuelPct >= 0) {
-                  StatTile({ label: '油量', value: this.fuelPct + '', unit: '%', warn: this.fuelPct < 15 })
-                }
-                if (this.chgPower.length > 0) {
-                  StatTile({ label: '充电功率', value: this.chgPower, unit: 'kW' })
-                  StatTile({ label: '充电电压', value: this.chgVoltShow(), unit: '' })
-                  StatTile({ label: '充电电流', value: this.chgAmpShow(), unit: '' })
-                  if (this.chgRemainText.length > 0 || this.chgLeft.length > 0) {
-                    StatTile({ label: '预计剩余', value: this.chgRemainText.length > 0 ? this.chgRemainText : (this.chgLeft + ' 分钟'), unit: '' })
-                  }
+                StatTile({ label: '充电功率', value: this.chgPower, unit: 'kW' })
+                StatTile({ label: '充电电压', value: this.chgVoltShow(), unit: '' })
+                StatTile({ label: '充电电流', value: this.chgAmpShow(), unit: '' })
+                if (this.chgRemainText.length > 0 || this.chgLeft.length > 0) {
+                  StatTile({ label: '预计剩余', value: this.chgRemainText.length > 0 ? this.chgRemainText : (this.chgLeft + ' 分钟'), unit: '' })
                 }
               }
               .width('100%')
@@ -14869,10 +14627,10 @@ struct Index {
         .shadow({ radius: 12, color: '#0D000000', offsetX: 0, offsetY: 2 })
         .hoverEffect(HoverEffect.Auto).onClick(() => { this.openBattery(); })
 
-        // ── 车辆当前位置（Traccar）──
+        // ── 位置详情（地址在「车控」首页驻车位置卡，这里放坐标 / 精度 / 上报）──
         Column({ space: 10 }) {
           Row() {
-            Text('当前位置')
+            Text('位置详情')
               .fontSize(Theme.fsSection)
               .fontWeight(FontWeight.Medium)
               .fontColor(Theme.text1)
@@ -14891,8 +14649,7 @@ struct Index {
           // 【2026-10-29 22:0x】没有 Traccar 位置时才显示云端坐标；有车位置时坐标/精度/gps 合并成一行
           if (this.carLoc === null && this.cloudLat > 0) {
             Text('云端 ' + this.cloudLat.toFixed(5) + ', ' + this.cloudLon.toFixed(5)
-              + (this.cloudGpsStatus.length > 0 ? ('  · gps=' + this.cloudGpsStatus) : '')
-              + (this.cloudAddr.length > 0 ? ('  · ' + this.cloudAddr) : ''))
+              + (this.cloudGpsStatus.length > 0 ? ('  · gps=' + this.cloudGpsStatus) : ''))
               .fontSize(Theme.fsTag)
               .fontColor(Theme.text3)
               .width('100%')
@@ -14905,15 +14662,6 @@ struct Index {
               .fontColor(Theme.text3)
               .width('100%')
           } else {
-            // 【2026-11-07 09:5x】车机熄火断电后就不再上报，界面显示的其实是「最后一次上报的位置」。
-            // 超过 10 分钟就在地址前加「最后位置 ·」，避免把旧坐标当成实时位置看。
-            Text((this.carLoc.ageSec > 600 ? '最后位置 · ' : '')
-              + (this.carLoc.address.length > 0 ? this.carLoc.address : '（地址解析失败）'))
-              .fontSize(Theme.fsBody)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.carLoc.ageSec > 600 ? Theme.text2 : Theme.text1)
-              .width('100%')
-
             Row({ space: 8 }) {
               Text(this.carMoving()
                 ? ('行驶中 ' + Math.round(this.carLoc.speed) + ' km/h')

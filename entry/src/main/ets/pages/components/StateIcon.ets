@@ -30,6 +30,8 @@ export struct StateIcon {
   sub: string = '';
   /** 图标尺寸 */
   @Prop iconSize: number = 34;
+  /** 单个格子的宽度（车况页 5 个图标并排时收窄到 60） */
+  @Prop cellW: number = 72;
   /** 品牌色（开态高亮用） */
   accent: string = '#0A3FD0';   // 【2026-11-01】激活色加深（原来 #3D6BF5 太淡）
 
@@ -123,7 +125,7 @@ export struct StateIcon {
         .fontColor(this.state === 1 ? this.accent : (this.state === 0 ? Theme.text2 : Theme.text3))
         .maxLines(1)
     }
-    .width(72)
+    .width(this.cellW)
     .alignItems(HorizontalAlign.Center)
   }
 }
