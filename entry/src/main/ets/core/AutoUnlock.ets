@@ -1842,12 +1842,25 @@ export class AutoUnlockEngine {
     return true;
   }
 
+  /** 车端最新锁态 = 已解锁（且拿到过锁态） */
+  private lockIsOpen(): boolean {
+    return this.carLockTs > 0 && !this.carLocked;
+  }
+
   /** 站车前主动解锁：条件齐了才发；已解锁、已受理待回读、离开车边一律不发 */
   private tryAutoUnlock(tag: string): void {
-    const openCheck = this.openCheckActive();
-    if (openCheck && !this.carLocked && this.carLockTs > 0) {
-      return;   // 车端实时锁态=已解锁 → 跳过（不消耗放行；等锁态变回已闭锁时由 noteCarLock 重置）
+    // 【统一闸门】两条触发（走近 -71 / 开 App -65）共用：车端锁态=已解锁 → 谁都不再发，
+    //   直到车锁变回已闭锁（noteCarLock 重置）才有新一轮。
+    if (this.lockIsOpen()) {
+      return;
     }
+    // 车端已回执「执行成功」→ 视同已解锁（锁态回读可能滞后几十秒），立刻收口，另一条也不许再发。
+    if (this.session !== null && this.unlockAckAt > 0
+      && this.session.lastExecCode === 1 && this.session.lastExecAt >= this.autoUnlockAt) {
+      this.markUnlockDone('车端回执=执行成功');
+      return;
+    }
+    const openCheck = this.openCheckActive();
     if (this.unlockDoneAt > 0) {
       return;
     }
@@ -1916,12 +1929,8 @@ export class AutoUnlockEngine {
     if (!openCheck && (!this.atCar || Date.now() - this.lastTargetAt > 60000)) {
       return;
     }
-    const knownOpen = !this.carLocked && this.carLockTs > 0;   // 看车端最新锁态：已解锁就跳过，不设 120 秒新鲜度
-    if (openCheck) {
-      if (knownOpen) {
-        return;   // 车锁已经开着 → 不发
-      }
-    } else if (!this.carLocked || Date.now() - this.carLockTs > 120000) {
+    // 走近路径要求「120 秒内明确拿到过已闭锁」；开 App 路径允许锁态未知（车机离线拿不到锁态时也能发）
+    if (!openCheck && (!this.carLocked || Date.now() - this.carLockTs > 120000)) {
       return;
     }
     if (this.autoUnlockTries >= 5 || Date.now() - this.autoUnlockAt < 3000) {
