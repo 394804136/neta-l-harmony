@@ -1859,7 +1859,18 @@ export class AutoUnlockEngine {
     // 【2026-12-09 用户要求：不用时间节流，用 dBm 判断】
     //   原来的「解锁后 60 秒内不再发帧」撤掉，改由上面的 awaySinceUnlock（信号判断）负责。
     if (this.unlockAckAt > 0) {
-      // 车端明确回了「执行失败」（status=3，实测多为 5 通讯异常 / 6 执行超时）→ 3 秒就补发；
+      // 车端回执=1（执行成功）→ 不再 8 秒补发：解锁到锁态能回读要等车机上电+桥接/云端刷新（实测几十秒），
+      //   期间再发只会多发帧；45 秒锁态还没变才允许再补一帧。
+      const execOk = this.session !== null && this.session.lastExecCode === 1
+        && this.session.lastExecAt >= this.autoUnlockAt;
+      if (execOk) {
+        if (Date.now() - this.unlockAckAt < 45000) {
+          return;
+        }
+        this.unlockAckAt = 0;
+        this.coldLog('[回执] 近场解锁回执=执行成功但 45 秒锁态仍没变 → 允许补发');
+      }
+      // 车端明确回了「执行失败」（status=3，实测多为 5 通讯异常 / 6 执行超时）→ 4 秒就补发；
       //   否则照旧等 8 秒（车端受理后锁态回读实测 3~9 秒）。
       const failFast = this.session !== null && this.session.lastExecCode === 3
         && this.session.lastExecAt >= this.autoUnlockAt;
