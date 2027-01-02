@@ -1931,7 +1931,7 @@ export class AutoUnlockEngine {
       if (ok) {
         this.unlockAckAt = Date.now();
       }
-      this.sink('log', '[b6077] 近场解锁帧 ' + (ok ? '已被车端受理，等锁态回读' : '发送失败，稍后重试'));
+      this.sink('log', '[b6077] 近场解锁帧 ' + (ok ? '车端已收到(ACK)，等执行回执+锁态回读' : '发送失败，稍后重试'));
     }).catch((e: Error) => this.sink('warn', '[b6077] 近场解锁异常:' + e.message));
   }
 
