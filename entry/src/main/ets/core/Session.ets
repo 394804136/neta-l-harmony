@@ -233,8 +233,55 @@ export class NetaSession {
   /** 最近一次握手的车端应答，供 UI 显示版本号/校准状态 */
   ackInfo: ConnectAck | null = null;
 
-  /** 最近一次车控指令的执行回执（车端 msgId 2 短帧 field1；-1 = 还没收到） */
+  /** 最近一次车控指令的执行回执（车端 msgId 2 短帧 RemoteControlResponse.status_code；-1 = 还没收到）
+   *  0=已下发待执行 1=执行成功 2=下发失败 3=执行失败(原因在 lastExecData) 4101/4102/4109=钥匙无效类 */
   lastExecCode: number = -1;
+  /** 执行失败原因码（status=3 时有效，对应官方 BleCodeMsg：5 通讯异常 / 6 执行超时 …） */
+  lastExecData: number = -1;
+  /** 最近一次回执到达时刻（用来判断这条回执是否属于刚才那一帧） */
+  lastExecAt: number = 0;
+
+  /** 回执码 → 人话（官方 6.4.4 Ebsp.RemoteControlResponse + BleCodeMsg 错误码表） */
+  execReasonText(code: number, data: number): string {
+    if (code === 0) {
+      return '已下发,待执行';
+    }
+    if (code === 1) {
+      return '执行成功';
+    }
+    if (code === 2) {
+      return '下发失败';
+    }
+    if (code === 4101) {
+      return '钥匙不在白名单';
+    }
+    if (code === 4102) {
+      return '钥匙无效';
+    }
+    if (code === 4109) {
+      return '钥匙已过期';
+    }
+    if (code === 3) {
+      switch (data) {
+        case 1: return '执行失败:车辆处于启动状态';
+        case 9: return '执行失败:车辆行驶中';
+        case 12: return '执行失败:车辆系统升级中';
+        case 13: return '执行失败:车辆未上锁';
+        case 14: return '执行失败:车门未关';
+        case 28: return '执行失败:车辆非P挡';
+        case 29: return '执行失败:车辆未上电';
+        case 33: return '执行失败:车辆未成功唤醒';
+        case 35: return '执行失败:车控部分执行失败';
+        case 37: return '执行失败:操作未成功';
+        case 38: return '执行失败:车辆已休眠或网络不畅';
+        case 48: return '执行失败:执行条件不满足';
+        case 5: return '执行失败:通讯异常';
+        case 6: return '执行失败:执行超时';
+        default: return '执行失败(原因码' + data + ')';
+      }
+    }
+    return '回执码' + code + (data >= 0 ? '(' + data + ')' : '');
+  }
 
   /**
    * 车控指令回执：`08 01 18 <ts>` → field1=1、field3=时间戳，没有挑战码字符串。
@@ -246,6 +293,7 @@ export class NetaSession {
     }
     let i = 0;
     let f1 = -1;
+    let f2 = -1;
     let hasTs = false;
     while (i < bytes.length) {
       const key = bytes[i];
@@ -266,6 +314,8 @@ export class NetaSession {
         }
         if (field === 1) {
           f1 = v;
+        } else if (field === 2) {
+          f2 = v;
         } else if (field === 3) {
           hasTs = true;
         }
@@ -276,7 +326,11 @@ export class NetaSession {
         return -1;
       }
     }
-    return (f1 >= 0 && hasTs) ? f1 : -1;
+    if (f1 >= 0 && hasTs) {
+      this.lastExecData = f2;
+      return f1;
+    }
+    return -1;
   }
 
   /** 车端是否已明确授权（收到含 0x1000 位且带白名单版本的应答或推送） */
@@ -1042,8 +1096,9 @@ export class NetaSession {
         // 真正的信息（执行回执=1）反而丢了。现在认出来并记下来。
         const code = this.execReceipt(full);
         this.lastExecCode = code;
-        this.log('[ack] 车控回执 = ' + code
-          + (code === 1 ? '（车端已受理）' : '') + ' · ' + this.hexPreview(full));
+        this.lastExecAt = Date.now();
+        this.log('[ack] 车控回执 = ' + code + '（' + this.execReasonText(code, this.lastExecData) + '）'
+          + ' · ' + this.hexPreview(full));
       } else {
         this.log('msgId 2 推送解析失败（' + this.hexPreview(full) + '）');
       }

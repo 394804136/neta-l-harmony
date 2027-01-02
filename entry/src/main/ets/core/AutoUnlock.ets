@@ -1859,13 +1859,17 @@ export class AutoUnlockEngine {
     // 【2026-12-09 用户要求：不用时间节流，用 dBm 判断】
     //   原来的「解锁后 60 秒内不再发帧」撤掉，改由上面的 awaySinceUnlock（信号判断）负责。
     if (this.unlockAckAt > 0) {
-      // 【b6093】车端受理后锁态回读实测 3~9 秒（17:15:23 受理、17:15:39 才回读），
-      //   5 秒就补发会多发一帧。放宽到 8 秒。
-      if (Date.now() - this.unlockAckAt < 8000) {
+      // 车端明确回了「执行失败」（status=3，实测多为 5 通讯异常 / 6 执行超时）→ 3 秒就补发；
+      //   否则照旧等 8 秒（车端受理后锁态回读实测 3~9 秒）。
+      const failFast = this.session !== null && this.session.lastExecCode === 3
+        && this.session.lastExecAt >= this.autoUnlockAt;
+      const waitMs = failFast ? 4000 : 8000;
+      if (Date.now() - this.unlockAckAt < waitMs) {
         return;
       }
       this.unlockAckAt = 0;
-      this.coldLog('[b6093] 近场解锁已受理但 8 秒内锁态没变 → 允许补发');
+      this.coldLog('[b6093] 近场解锁已受理但 ' + (waitMs / 1000) + ' 秒内锁态没变'
+        + (failFast ? '（车端回执执行失败）' : '') + ' → 允许补发');
     }
     if (!this.running || this.session === null) {
       return;
@@ -1909,7 +1913,7 @@ export class AutoUnlockEngine {
     } else if (!this.carLocked || Date.now() - this.carLockTs > 120000) {
       return;
     }
-    if (this.autoUnlockTries >= 3 || Date.now() - this.autoUnlockAt < 6000) {
+    if (this.autoUnlockTries >= 5 || Date.now() - this.autoUnlockAt < 3000) {
       return;
     }
     this.autoUnlockTries++;
@@ -1948,7 +1952,8 @@ export class AutoUnlockEngine {
     }
     const code = this.session.lastExecCode;
     if (code >= 0) {
-      this.sink('log', '[ack] ' + what + '指令回执=' + code + (code === 1 ? '（已受理）' : ''));
+      this.sink('log', '[ack] ' + what + '指令回执=' + code
+        + '（' + this.session.execReasonText(code, this.session.lastExecData) + '）');
     }
   }
 
