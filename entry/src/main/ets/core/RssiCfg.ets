@@ -27,7 +27,7 @@ export class Rssi {
   static readonly FADING_FRESH: number = -92;
   /** 在车边 / 信号很强 */
   static readonly AT_CAR: number = -70;
-  /** 【开门即检】前台打开 App 时，dBm 在 -65 及以下（数值 ≤ -65）就检车辆状态，车锁未开则发一次蓝牙解锁 */
+  /** 【开门即检】前台打开 App 时，信号到 65 以内（RSSI ≥ -65）就检车辆状态，已连蓝牙且车锁未开就发一次解锁 */
   static readonly DOOR_CHECK: number = -65;
   /** 近场判定（界面「人在车边」提示、车况查询节奏） */
   static readonly NEAR: number = -80;
