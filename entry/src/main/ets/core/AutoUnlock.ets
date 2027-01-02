@@ -97,6 +97,8 @@ export class AutoUnlockEngine {
   private awaySinceUnlock: boolean = true;
   /** 【b6091】发解锁帧的信号门槛，界面可调，默认 -77dBm */
   private unlockSendRssi: number = UNLOCK_NEAR_RSSI;
+  /** 【开门即检】用户在前台打开 App 的时刻：2 分钟内只要扫到车，就放宽信号/距离门槛走一次解锁判断（用掉即清零） */
+  private openCheckAt: number = 0;
   /** 【b6093】「信号未到」日志节流 */
   private rssiSkipLogAt: number = 0;
   /** 【b6094】服务发现超时的快速重连计数（成功握手时清零） */
@@ -1806,8 +1808,42 @@ export class AutoUnlockEngine {
       + ' → 本次到达不再发任何解锁帧');
   }
 
+  /**
+   * 【开门即检】前台打开 App 时调用：车已经在跟前（扫到车）但信号还没到发送门槛/没有「从远到近」的动作时，
+   * 放行一次解锁判断（不看强信号、不看 atCar、锁态未知也发）；每次打开 App 最多发一帧。
+   */
+  onAppOpen(): void {
+    if (!this.running) {
+      return;
+    }
+    this.openCheckAt = Date.now();
+    this.coldLog('[开门即检] 打开 App → 若扫到车且蓝牙未连或车锁未开，自动发一次蓝牙解锁');
+    if (this.session === null) {
+      this.kick('开门即检');   // 蓝牙没连（不在线）→ 立刻发起扫描/连接，连上握手后按判断发解锁
+    }
+  }
+
+  /** 【开门即检】放行窗口是否有效：刚打开 App（2 分钟内）+ 有有效 RSSI 读数 + 车在附近 */
+  private openCheckActive(): boolean {
+    if (this.openCheckAt <= 0 || Date.now() - this.openCheckAt > 120000) {
+      return false;
+    }
+    if (this.rssi > -1 || this.rssi < Rssi.SEND_MIN) {
+      return false;
+    }
+    return this.atCar || this.session !== null || Date.now() - this.lastTargetAt < 300000;
+  }
+
   /** 站车前主动解锁：条件齐了才发；已解锁、已受理待回读、离开车边一律不发 */
   private tryAutoUnlock(tag: string): void {
+    const openCheck = this.openCheckActive();
+    if (openCheck) {
+      // 每次「打开 App」都重新给一次机会：清掉本轮已完成/已试满的计数，由这次检查重新判定
+      this.unlockDoneAt = 0;
+      this.autoUnlockTries = 0;
+      this.autoUnlockAt = 0;
+      this.awaySinceUnlock = true;
+    }
     if (this.unlockDoneAt > 0) {
       return;
     }
@@ -1849,7 +1885,7 @@ export class AutoUnlockEngine {
     const linkHealthy = this.atCar && this.lastRxAt > 0
       && Date.now() - this.lastRxAt < 30000 && this.rssi <= -1
       && this.rssi >= this.unlockSendRssi;
-    if (Date.now() - this.strongAt > 20000 && !linkHealthy) {
+    if (!openCheck && Date.now() - this.strongAt > 20000 && !linkHealthy) {
       // 【b6093】这句原来每 4 秒一条（17:12–17:14 写了 20 多条），30 秒一次足够
       if (this.autoUnlockTries === 0 && Date.now() - this.rssiSkipLogAt > 30000) {
         this.rssiSkipLogAt = Date.now();
@@ -1858,10 +1894,16 @@ export class AutoUnlockEngine {
       }
       return;
     }
-    if (!this.atCar || Date.now() - this.lastTargetAt > 60000) {
+    if (!openCheck && (!this.atCar || Date.now() - this.lastTargetAt > 60000)) {
       return;
     }
-    if (!this.carLocked || Date.now() - this.carLockTs > 120000) {
+    const knownOpen = !this.carLocked && this.carLockTs > 0 && Date.now() - this.carLockTs < 120000;
+    if (openCheck) {
+      if (knownOpen) {
+        this.openCheckAt = 0;   // 车锁已经开着 → 这次打开 App 不用发
+        return;
+      }
+    } else if (!this.carLocked || Date.now() - this.carLockTs > 120000) {
       return;
     }
     if (this.autoUnlockTries >= 3 || Date.now() - this.autoUnlockAt < 6000) {
@@ -1870,8 +1912,15 @@ export class AutoUnlockEngine {
     this.autoUnlockTries++;
     this.autoUnlockAt = Date.now();
     this.awaySinceUnlock = false;   // 发过帧就算"还在车边"，等信号掉下去才允许下一次
-    this.sink('log', '[' + tag + '] 人在车边 + 车端已闭锁 → 主动发近场解锁（第 '
-      + this.autoUnlockTries + ' 次，不等车端采样）');
+    if (openCheck) {
+      this.openCheckAt = 0;   // 每次打开 App 只放行这一帧
+      this.sink('log', '[开门即检] 打开 App 时车在跟前（' + this.rssi + 'dBm，连上='
+        + (this.session !== null) + '，锁态=' + (this.carLocked ? '已闭锁' : '未确认')
+        + '）→ 自动发一次蓝牙解锁');
+    } else {
+      this.sink('log', '[' + tag + '] 人在车边 + 车端已闭锁 → 主动发近场解锁（第 '
+        + this.autoUnlockTries + ' 次，不等车端采样）');
+    }
     this.sendNearLock(true).then((ok: boolean) => {
       if (ok) {
         this.unlockAckAt = Date.now();
@@ -2636,6 +2685,9 @@ export class AutoUnlockEngine {
         //   车端受理后会推锁态 cat8 → carLocked=false → 本次到达不再发；失败最多补 3 次。
         if (this.carLocked) {
           this.tryAutoUnlock('b6077');
+        } else if (this.openCheckAt > 0) {
+          // 【开门即检】没拿到锁态（不在线/未知）时也走一次解锁判断，不依赖强信号或从远到近
+          this.tryAutoUnlock('开门即检');
         } else if (this.atCar && this.session !== null
           && this.carLockTs > 0 && nowMs - this.carLockTs < 120000) {
           // 【b6087】必须「确实拿到过 120 秒内的锁态=已解锁」才算已解锁。

@@ -1883,6 +1883,10 @@ struct Index {
       }
     }
     this.appForeground = true;
+    // 【开门即检】打开 App 时车就在跟前（扫到车）但蓝牙没连/车锁没开：不等强信号与「从远到近」，自动发一次解锁
+    if (this.unlockEngine !== null) {
+      this.unlockEngine.onAppOpen();
+    }
     // 回前台立刻刷位置（后台期间定时器会被系统冻结）
     this.doCarLoc().catch((e: Error) => this.log('[loc] 前台刷新异常: ' + e.message));
     // 【2026-11-07 20:1x】回前台一律清掉后台常驻通知：
@@ -7943,6 +7947,9 @@ struct Index {
       this.unlockOn = false;
     } else {
       this.unlockOn = true;
+      if (this.appForeground) {
+        this.unlockEngine.onAppOpen();   // 【开门即检】冷启动到车边：引擎起来后补一次放行
+      }
     }
     this.refreshUnlockStatus();
   }
