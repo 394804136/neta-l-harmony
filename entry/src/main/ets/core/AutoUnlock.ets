@@ -1817,19 +1817,22 @@ export class AutoUnlockEngine {
       return;
     }
     this.openCheckAt = Date.now();
-    this.coldLog('[开门即检] 打开 App → 若扫到车且蓝牙未连或车锁未开，自动发一次蓝牙解锁');
+    this.coldLog('[开门即检] 打开 App → 已连蓝牙且 dBm ≤ ' + Rssi.DOOR_CHECK + '、车锁未开，发一次蓝牙解锁');
     if (this.session === null) {
-      this.kick('开门即检');   // 蓝牙没连（不在线）→ 立刻发起扫描/连接，连上握手后按判断发解锁
+      this.kick('开门即检');   // 没连蓝牙发不了蓝牙指令 → 先发起扫描/连接，连上握手后才判断并下发
     }
   }
 
-  /** 【开门即检】放行窗口是否有效：刚打开 App（2 分钟内）+ 有有效 RSSI 读数 + 车在附近 */
+  /** 【开门即检】放行窗口是否有效：刚打开 App（2 分钟内）+ 已连蓝牙（有会话）+ 有效 RSSI 且 dBm ≤ -65 */
   private openCheckActive(): boolean {
     if (this.openCheckAt <= 0 || Date.now() - this.openCheckAt > 120000) {
       return false;
     }
-    if (this.rssi > -1 || this.rssi < Rssi.SEND_MIN) {
+    if (this.session === null || this.rssi > -1 || this.rssi <= -100) {
       return false;
+    }
+    if (this.rssi > Rssi.DOOR_CHECK) {
+      return false;   // 信号还强于 -65（比 -65 更近）由原有强信号门槛路径处理
     }
     return this.atCar || this.session !== null || Date.now() - this.lastTargetAt < 300000;
   }
