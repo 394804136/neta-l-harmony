@@ -97,8 +97,8 @@ export class AutoUnlockEngine {
   private awaySinceUnlock: boolean = true;
   /** 【b6091】发解锁帧的信号门槛，界面可调，默认 -77dBm */
   private unlockSendRssi: number = UNLOCK_NEAR_RSSI;
-  /** 【开门即检】用户在前台打开 App 的时刻：2 分钟内只要扫到车，就放宽信号/距离门槛走一次解锁判断（用掉即清零） */
-  private openCheckAt: number = 0;
+  /** 【开门即检】打开 App 后放行开关：保持到 App 结束；车锁已解锁时跳过，车锁变回已闭锁自动重置再跑（不再用 120 秒时间窗） */
+  private doorCheckArmed: boolean = false;
   /** 【b6093】「信号未到」日志节流 */
   private rssiSkipLogAt: number = 0;
   /** 【b6094】服务发现超时的快速重连计数（成功握手时清零） */
@@ -1782,15 +1782,20 @@ export class AutoUnlockEngine {
    *   锁态一到就地触发，不等下一个 tick。
    */
   noteCarLock(locked: boolean): void {
+    const relocked = locked && this.carLockTs > 0 && !this.carLocked;   // 上一次是已解锁 → 这次变回已闭锁
     this.carLocked = locked;
     this.carLockTs = Date.now();
     if (!locked) {
       this.markUnlockDone('车端锁态=已解锁');
       return;
     }
-    // 【b6088】车端解锁后自己回锁（实测：解锁 4~30 秒内就跳回“已闭锁”，门没开就不该再开），
-    //   所以「重新闭锁」不再重置本轮标志 —— 同一个到达周期只解锁一次。
-    //   新一轮靠离开车边（setAtCar(false)）触发。
+    // 【开门即检】车锁从已解锁变回已闭锁 → 重置本轮标志，锁车后又能跑（不用等离开车边或 120 秒）；
+    //   每 0.5 秒重复喂同一状态不重置，否则计数永远清不掉会反复发帧。
+    if (relocked) {
+      this.unlockDoneAt = 0;
+      this.autoUnlockTries = 0;
+      this.awaySinceUnlock = true;
+    }
     this.tryAutoUnlock('b6077');
   }
 
@@ -1816,16 +1821,16 @@ export class AutoUnlockEngine {
     if (!this.running) {
       return;
     }
-    this.openCheckAt = Date.now();
-    this.coldLog('[开门即检] 打开 App → 已连蓝牙且信号到 ' + Rssi.DOOR_CHECK + ' 以内（dBm ≥ ' + Rssi.DOOR_CHECK + '）、车锁未开，发一次蓝牙解锁');
+    this.doorCheckArmed = true;
+    this.coldLog('[开门即检] 打开 App → 已连蓝牙且信号到 ' + Rssi.DOOR_CHECK + ' 以内就检车锁：已解锁跳过，车锁变回已闭锁自动可再解锁');
     if (this.session === null) {
       this.kick('开门即检');   // 没连蓝牙发不了蓝牙指令 → 先发起扫描/连接，连上握手后才判断并下发
     }
   }
 
-  /** 【开门即检】放行窗口是否有效：刚打开 App（2 分钟内）+ 已连蓝牙（有会话）+ 有效 RSSI 且 ≥ -65（65 以内） */
+  /** 【开门即检】是否放行：打开过 App + 已连蓝牙（有会话）+ 有效 RSSI 且 ≥ -65（65 以内）；锁态由调用方查实时的 */
   private openCheckActive(): boolean {
-    if (this.openCheckAt <= 0 || Date.now() - this.openCheckAt > 120000) {
+    if (!this.doorCheckArmed) {
       return false;
     }
     if (this.session === null || this.rssi > -1 || this.rssi <= -100) {
@@ -1834,18 +1839,14 @@ export class AutoUnlockEngine {
     if (this.rssi < Rssi.DOOR_CHECK) {
       return false;   // 信号还没到 -65 以内（如 -80）不算在门边
     }
-    return this.atCar || this.session !== null || Date.now() - this.lastTargetAt < 300000;
+    return true;
   }
 
   /** 站车前主动解锁：条件齐了才发；已解锁、已受理待回读、离开车边一律不发 */
   private tryAutoUnlock(tag: string): void {
     const openCheck = this.openCheckActive();
-    if (openCheck) {
-      // 每次「打开 App」都重新给一次机会：清掉本轮已完成/已试满的计数，由这次检查重新判定
-      this.unlockDoneAt = 0;
-      this.autoUnlockTries = 0;
-      this.autoUnlockAt = 0;
-      this.awaySinceUnlock = true;
+    if (openCheck && !this.carLocked && this.carLockTs > 0) {
+      return;   // 车端实时锁态=已解锁 → 跳过（不消耗放行；等锁态变回已闭锁时由 noteCarLock 重置）
     }
     if (this.unlockDoneAt > 0) {
       return;
@@ -1900,11 +1901,10 @@ export class AutoUnlockEngine {
     if (!openCheck && (!this.atCar || Date.now() - this.lastTargetAt > 60000)) {
       return;
     }
-    const knownOpen = !this.carLocked && this.carLockTs > 0 && Date.now() - this.carLockTs < 120000;
+    const knownOpen = !this.carLocked && this.carLockTs > 0;   // 看车端最新锁态：已解锁就跳过，不设 120 秒新鲜度
     if (openCheck) {
       if (knownOpen) {
-        this.openCheckAt = 0;   // 车锁已经开着 → 这次打开 App 不用发
-        return;
+        return;   // 车锁已经开着 → 不发
       }
     } else if (!this.carLocked || Date.now() - this.carLockTs > 120000) {
       return;
@@ -1916,7 +1916,6 @@ export class AutoUnlockEngine {
     this.autoUnlockAt = Date.now();
     this.awaySinceUnlock = false;   // 发过帧就算"还在车边"，等信号掉下去才允许下一次
     if (openCheck) {
-      this.openCheckAt = 0;   // 每次打开 App 只放行这一帧
       this.sink('log', '[开门即检] 打开 App 时车在跟前（' + this.rssi + 'dBm，连上='
         + (this.session !== null) + '，锁态=' + (this.carLocked ? '已闭锁' : '未确认')
         + '）→ 自动发一次蓝牙解锁');
@@ -2688,7 +2687,7 @@ export class AutoUnlockEngine {
         //   车端受理后会推锁态 cat8 → carLocked=false → 本次到达不再发；失败最多补 3 次。
         if (this.carLocked) {
           this.tryAutoUnlock('b6077');
-        } else if (this.openCheckAt > 0) {
+        } else if (this.doorCheckArmed) {
           // 【开门即检】没拿到锁态（不在线/未知）时也走一次解锁判断，不依赖强信号或从远到近
           this.tryAutoUnlock('开门即检');
         } else if (this.atCar && this.session !== null
